@@ -1,0 +1,10 @@
+{
+  "id": "./cloud-app-v2.html",
+  "name": "Tahoma Hoops DEV 2",
+  "short_name": "Hoops DEV 2",
+  "start_url": "./cloud-app-v2.html",
+  "scope": "./cloud-app-v2.html",
+  "display": "standalone",
+  "theme_color": "#0c1422",
+  "background_color": "#0c1422"
+}
