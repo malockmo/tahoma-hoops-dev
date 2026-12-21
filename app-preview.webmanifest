@@ -1,0 +1,10 @@
+{
+  "id": "./app-preview.html",
+  "name": "Tahoma Hoops DEV",
+  "short_name": "Hoops DEV",
+  "start_url": "./app-preview.html",
+  "scope": "./app-preview.html",
+  "display": "standalone",
+  "theme_color": "#0c1422",
+  "background_color": "#0c1422"
+}
