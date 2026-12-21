@@ -1,0 +1,10 @@
+{
+  "id": "./season-live-test.html",
+  "name": "Tahoma Hoops DEV 3",
+  "short_name": "Hoops DEV 3",
+  "start_url": "./season-live-test.html",
+  "scope": "./season-live-test.html",
+  "display": "standalone",
+  "theme_color": "#0c1422",
+  "background_color": "#0c1422"
+}
