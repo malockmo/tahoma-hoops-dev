@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Tahoma Hoops — Sync and recovery test</title>
+<style>
+:root{color-scheme:dark;--bg:#0c1422;--panel:#17253a;--line:#35465e;--muted:#aab9cd;--gold:#ffd052;--text:#f0f4fa}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px system-ui,sans-serif;line-height:1.45}main{max-width:480px;margin:auto;padding:20px 14px 40px}header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:15px 13px;border:1px solid var(--line);border-radius:15px;background:var(--panel)}h1{font-size:20px;color:var(--gold);margin:0}header span{font-size:12px;color:var(--muted)}section{margin:12px 0;border:1px solid var(--line);border-radius:15px;background:var(--panel);padding:15px}h2{font-size:19px;margin:0 0 8px}p{margin:8px 0;color:var(--muted)}label{display:block;margin:10px 0 5px;font-weight:650}input{display:block;width:100%;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--text);font:16px system-ui;padding:12px}button{font:600 15px system-ui;color:var(--text);min-height:46px;border:1px solid var(--line);border-radius:9px;background:#26364b;padding:8px 12px;cursor:pointer}button.primary{background:var(--gold);color:#17253a;border-color:var(--gold)}button:disabled{opacity:.5;cursor:default}.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}.wide{width:100%;margin-top:8px}.status{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}.status:last-child{border:0}.status b{font-size:13px;text-align:right;color:var(--muted)}.status b[data-state="pass"]{color:#8aefbd}.status b[data-state="fail"]{color:#ffb0b4}#message{color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;min-height:1.5em}small{color:var(--muted)}[hidden]{display:none!important}button:focus-visible,input:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+</style>
+</head>
+<body><main>
+<header><h1>TAHOMA HOOPS</h1><span>v2.0 DEV · 03C</span></header>
+<section><h2>Sync and recovery test</h2><p>Development only. Tests fictional score changes, interrupted saves, duplicate prevention and backup recovery.</p>
+<div class="status"><span>Database</span><b id="db">Not tested</b></div>
+<div class="status"><span>Account login</span><b id="login">Not signed in</b></div>
+<div class="status"><span>Email verification</span><b id="verified">Not tested</b></div>
+<div class="status"><span>Secure API</span><b id="api">Not tested</b></div>
+<button class="wide" id="health">Test database</button></section>
+<section id="loginPanel"><h2>Sign in</h2>
+<form id="form"><label for="email">Email address</label><input id="email" type="email" autocomplete="username" required>
+<label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required minlength="6">
+<div class="grid"><button type="submit" id="signIn" class="primary" disabled>Sign in</button><button type="button" id="signUp" disabled>Create test account</button></div></form>
+<small>Use an email you control and a unique password. Your password is sent only to Firebase Authentication.</small></section>
+<section id="accountPanel" hidden><h2>Test account</h2><p id="who"></p>
+<button class="wide" id="sendVerify">Send verification email</button>
+<button class="wide primary" id="check">Check account &amp; API</button>
+<button class="wide" id="signOut">Sign out</button></section>
+<section id="cloudPanel" hidden><h2>Fictional score sync</h2><p>Each test adds two fictional points, one at a time. No live app data is used.</p>
+<div class="status"><span>Queued change</span><b id="storage">Not tested</b></div>
+<div class="status"><span>Retry protection</span><b id="duplicate">Not tested</b></div>
+<div class="status"><span>Stale device edit</span><b id="conflict">Not tested</b></div>
+<div class="status"><span>Previous backup</span><b id="recovery">Not tested</b></div>
+<div class="status"><span>Public access</span><b id="privacy">Not tested</b></div>
+<div id="sample" hidden><div class="status"><span>Revision / points</span><b id="numbers"></b></div><div class="status"><span>Marker</span><b id="marker" style="overflow-wrap:anywhere;max-width:60%"></b></div></div>
+<button class="wide primary" id="saveSample">Run sync and recovery test</button><button class="wide" id="loadSample">Retrieve latest score</button><button class="wide" id="privacyTest">Test signed-out access</button></section>
+<p id="message" role="status" aria-live="polite">Loading sign-in service…</p>
+<small>Sign-in is in memory. Only a fictional pending operation is stored in a dedicated development key. This page does not read or modify live Tahoma Hoops stats or its service worker.</small>
+</main>
+<script type="module">
+const firebaseConfig = {
+  apiKey: "AIzaSyACJPxE86S0z7ReCU3j8y99i24AIC3MBvk",
+  authDomain: "tahoma-hoops-dev.firebaseapp.com",
+  projectId: "tahoma-hoops-dev",
+  storageBucket: "tahoma-hoops-dev.firebasestorage.app",
+  messagingSenderId: "680807718343",
+  appId: "1:680807718343:web:8004e0e7c2826b427d0de2"
+};
+const API = "https://tahoma-hoops-api-dev.mattlockmon.workers.dev";
+const $=id=>document.getElementById(id);
+const say=s=>{$("message").textContent=s};
+const state=(id,label,kind="")=>{const e=$(id);e.textContent=label;e.dataset.state=kind};
+let auth,fns,busy=false;
+function friendly(e){
+  return ({
+    "auth/invalid-credential":"Sign-in failed. Check your email and password.",
+    "auth/email-already-in-use":"That account already exists. Try Sign in.",
+    "auth/weak-password":"Choose a stronger password.",
+    "auth/operation-not-allowed":"Email/password sign-in is not enabled in Firebase.",
+    "auth/network-request-failed":"Could not reach Firebase. Check your connection.",
+    "auth/too-many-requests":"Too many attempts. Wait and try again.",
+    "auth/invalid-email":"Enter a valid email address."
+  })[e?.code] || "The test could not finish. Check connectivity and try again.";
+}
+async function request(path, token, method="GET", body){
+  const res=await fetch(API+path,{method,headers:{...(token?{Authorization:"Bearer "+token}:{}),...(body?{"Content-Type":"application/json"}:{})},body,cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer"});
+  return {ok:res.ok,status:res.status,data:await res.json()};
+}
+async function testHealth(){
+  state("db","Checking…");
+  try {const r=await request("/health");if(r.ok&&r.data.database==="connected"&&r.data.tables===8){state("db","Connected · 8 tables","pass");}else{state("db","Connection failed","fail");}}
+  catch{state("db","Connection failed","fail");}
+}
+$("health").onclick=testHealth;
+async function run(fn) {
+ if(busy||!auth)return;busy=true;
+ const buttons=["signIn","signUp","sendVerify","check","signOut","saveSample","loadSample","privacyTest"].map($);
+ buttons.forEach(b=>b.disabled=true);
+ try{await fn();}catch(e){say(friendly(e));}
+ finally{busy=false;buttons.forEach(b=>b.disabled=false);}
+}
+
+const endpoint="/test-record?sync=1";
+function show(s){$("marker").textContent=s.marker||"No saved revision";$("numbers").textContent=s.revision+" / "+s.points;$("sample").hidden=false}
+function requireOk(r){if(!r.ok)throw Error("HTTP "+r.status);return r.data}
+function assert(v){if(!v)throw Error("Check failed")}
+async function sample(method){
+ const user=auth.currentUser;if(!user?.emailVerified){say("Verify your email first.");return;}
+ const key="tahoma-dev:sync-demo:v1:"+user.uid;
+ let step="storage";
+ try{
+  const token=await user.getIdToken(true);
+  const get=()=>request(endpoint,token).then(requireOk);
+  const post=op=>request(endpoint,token,"POST",JSON.stringify(op));
+  let start=(await get()).current;show(start);
+  if(method==="GET"){say("Latest fictional score retrieved. Compare revision and marker across browsers.");return}
+  for(const id of ["storage","duplicate","conflict","recovery"])state(id,"Not tested");
+  state(step,"Testing…");
+  // Queue first, then simulate a paused connection by intentionally not sending.
+  let pending=JSON.parse(localStorage.getItem(key)||"null");
+  if(!pending){
+   assert(start.revision<99);
+   pending={expected:start.revision,operation:crypto.randomUUID()};
+   localStorage.setItem(key,JSON.stringify(pending));
+  }
+  assert(JSON.parse(localStorage.getItem(key)).operation===pending.operation);
+  // Resume by transmitting the saved operation; retry exactly the same operation.
+  const first=requireOk(await post(pending)).committed;
+  assert(first.revision===pending.expected+1&&first.points===first.revision);
+  state("storage","Queued + saved","pass");
+  step="duplicate";state(step,"Testing…");
+  const retry=requireOk(await post(pending)).committed;
+  assert(retry.marker===first.marker&&retry.revision===first.revision);
+  localStorage.removeItem(key);
+  state(step,"Same revision","pass");
+  step="conflict";state(step,"Testing…");
+  const stale=await post({expected:pending.expected,operation:crypto.randomUUID()});
+  assert(stale.status===409);
+  state(step,"Blocked safely","pass");
+  step="recovery";state(step,"Testing…");
+  const head=(await get()).current;
+  assert(head.revision<100);
+  const next=requireOk(await post({expected:head.revision,operation:crypto.randomUUID()})).committed;
+  const after=await get();
+  assert(after.current.marker===next.marker&&after.previous?.marker===head.marker&&after.previous.points===head.points);
+  show(after.current);state(step,"Previous version retained","pass");
+  say("All sync checks passed. Queue pause was simulated; actual offline play still needs testing. Retrieve the latest score in a private browser to compare.");
+ }catch(e){state(step,"Failed","fail");say("Test stopped: "+(e.message||"connection interrupted")+". A queued operation, if any, is retained for retry. Do not upload real data.")}
+}
+async function privacy(){
+ state("privacy","Checking…");
+ try{const r=await request(endpoint);const w=await request(endpoint,null,"POST",JSON.stringify({expected:0,operation:crypto.randomUUID()}));const pass=r.status===401&&w.status===401;state("privacy",pass?"Read/write blocked":"Unexpected response",pass?"pass":"fail");say(pass?"Signed-out reads and writes were blocked.":"The access test did not pass.");}catch{state("privacy","Connection failed","fail");}
+}
+async function check(){
+ const user=auth.currentUser;if(!user){say("Sign in first.");return;}
+ state("api","Checking…");
+ try {
+   await fns.reload(user);
+   const token=await user.getIdToken(true);
+   state("verified",user.emailVerified?"Verified":"Not verified",user.emailVerified?"pass":"");
+   const r=await request("/me",token);
+   if(r.ok&&r.data.authenticated===true){
+     state("api","Identity accepted","pass");
+     say(r.data.emailVerified===true?"Success: database connection and verified login checked. No stats were uploaded.":"Login works. Verify your email before we enable data storage.");
+   }else{state("api","Rejected · "+r.status,"fail");say("The backend did not accept this login. No data was uploaded.");}
+ }catch(e){state("api","Check failed","fail");say(friendly(e));}
+}
+try{
+ const [{initializeApp},authSdk]=await Promise.all([
+  import("https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js"),
+  import("https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js")
+ ]);
+ fns=authSdk;const app=initializeApp(firebaseConfig,"tahoma-hoops-dev-test");
+ auth=fns.initializeAuth(app,{persistence:fns.inMemoryPersistence});
+ fns.onAuthStateChanged(auth,user=>{
+  $("loginPanel").hidden=!!user;$("accountPanel").hidden=!user;
+  state("login",user?"Signed in":"Not signed in",user?"pass":"");
+  state("verified",user?(user.emailVerified?"Verified":"Not verified"):"Not tested",user?.emailVerified?"pass":"");
+  state("api","Not tested");
+  $("who").textContent=user?.email||"";
+  $("cloudPanel").hidden=!user;
+  $("sample").hidden=true;
+  state("recovery","Not tested");state("storage","Not tested");state("privacy","Not tested");state("duplicate","Not tested");state("conflict","Not tested");
+ });
+ $("form").onsubmit=e=>{e.preventDefault();run(async()=>{
+   await fns.signInWithEmailAndPassword(auth,$("email").value.trim(),$("password").value);
+   $("password").value="";await check();
+ });};
+ $("signUp").onclick=()=>{if(!$("form").reportValidity())return;run(async()=>{
+   await fns.createUserWithEmailAndPassword(auth,$("email").value.trim(),$("password").value);
+   $("password").value="";say("Test account created. Send a verification email to continue.");
+ });};
+ $("sendVerify").onclick=()=>run(async()=>{if(auth.currentUser){await fns.sendEmailVerification(auth.currentUser);say("Verification email sent. Open it, verify your address, then return here and check account & API.");}});
+ $("check").onclick=()=>run(check);
+ $("saveSample").onclick=()=>run(()=>sample("POST"));
+ $("loadSample").onclick=()=>run(()=>sample("GET"));
+ $("privacyTest").onclick=()=>run(privacy);
+ $("signOut").onclick=()=>run(async()=>{await fns.signOut(auth);$("password").value="";say("Signed out. No stats were accessed.");});
+ $("signIn").disabled=$("signUp").disabled=false;
+ say("Create a test account or sign in.");
+}catch{say("Firebase could not load. Reopen this page with an internet connection.");}
+testHealth();
+</script></body></html>
