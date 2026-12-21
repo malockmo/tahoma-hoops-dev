@@ -1,0 +1,66 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>Tahoma Hoops — Migration preview</title>
+<style>:root{color-scheme:dark;--bg:#0c1422;--panel:#17253a;--border:#35465e;--muted:#aab9cd;--gold:#ffd052;--text:#f0f4fa}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px system-ui,sans-serif}main{max-width:480px;margin:auto;padding:20px 14px 40px}header,section{border:1px solid var(--border);border-radius:15px;background:var(--panel);padding:15px;margin-bottom:12px}header{display:flex;align-items:center;justify-content:space-between}h1{font-size:20px;color:var(--gold);margin:0}h2{font-size:20px;margin:0 0 10px}small,p{color:var(--muted);line-height:1.5}p{margin:8px 0 12px}button{width:100%;min-height:48px;margin:7px 0 0;border:1px solid var(--border);border-radius:9px;background:#26364b;color:var(--text);font:600 15px system-ui;padding:10px;cursor:pointer}.primary{background:var(--gold);color:#17253a}.row{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--border)}.row:last-child{border:0}.value{text-align:right;color:var(--muted)}.pass{color:#8aefbd}.fail{color:#ffb0b4}[hidden]{display:none!important}</style></head>
+<body><main><header><h1>TAHOMA HOOPS</h1><small>v2.0 DEV · 03A</small></header><section><h2>Migration preview</h2><p>Practice using fictional legacy game data. This test does not sign in, upload, or read your live app's device storage.</p><button class="primary" id="run">Run migration test</button></section>
+<section id="result" hidden><h2>Backup contents</h2><div class="row"><span>Roster</span><b class="value" id="players"></b></div><div class="row"><span>Saved games / sessions</span><b class="value" id="saved"></b></div><div class="row"><span>In-progress game</span><b class="value" id="draft"></b></div><div class="row"><span>Recorded stat events</span><b class="value" id="events"></b></div><h2 style="margin-top:20px">Safety checks</h2><div class="row"><span>All game data preserved</span><b class="value" id="preserved"></b></div><div class="row"><span>Repeat import</span><b class="value" id="duplicates"></b></div><div class="row"><span>Changed game, same ID</span><b class="value" id="conflict"></b></div><div class="row"><span>Original backup</span><b class="value" id="original"></b></div><p id="message" role="status"></p></section><small>This is an in-memory rehearsal, not a cloud import or full synchronization test. Closing the page clears the test data.</small></main>
+<script>
+const PERIODS=['Q1','Q2','Q3','Q4','OT'];
+const POINTS={'2M':2,'2X':0,'3M':3,'3X':0,'1M':1,'1X':0,REB:0,AST:0,STL:0,BLK:0,TO:0,PF:0};
+const fixture={format:'tahoma-hoops-backup',version:2,roster:[[7,'Demo Player A'],[12,'Demo Player B']],game:{id:1700000000003,opp:'Demo Eagles',date:'2026-01-03',q:'Q2',active:true,mode:'team',focus:null,notes:'Fictional in-progress game',events:[{type:'2M',points:2,p:7,q:'Q1'}]},history:[{id:1700000000001,opp:'Demo Hawks',date:'2026-01-01',q:'Q4',notes:'Fictional full team game',mode:'team',focus:null,finalUs:5,finalThem:3,events:[{type:'2M',points:2,p:7,q:'Q1'},{type:'3M',points:3,p:12,q:'Q2'},{type:'opp',points:3,p:null,q:'Q3'},{type:'REB',points:0,p:7,q:'Q4'}]},{id:1700000000002,opp:'Demo Bears',date:'2026-01-02',q:'Q1',notes:'Fictional player-only session',mode:'solo',focus:7,events:[{type:'1M',points:1,p:7,q:null},{type:'AST',points:0,p:7,q:null}]}],preferences:{'th-theme':'dark','th-last-mode':'team'}};
+function canonical(v){if(Array.isArray(v))return '['+v.map(canonical).join(',')+']';if(v!==null&&typeof v==='object')return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';return JSON.stringify(v)}
+function parseBackup(raw){
+ if(typeof raw!=='string'||raw.length>5_000_000)throw Error('Backup is missing or too large for this test.');
+ const b=JSON.parse(raw);
+ if(!b||b.format!=='tahoma-hoops-backup'||![1,2].includes(b.version)||!Array.isArray(b.roster)||!Array.isArray(b.history))throw Error('Unsupported backup format.');
+ const roster=new Set();
+ for(const r of b.roster){if(!Array.isArray(r)||r.length!==2||!Number.isInteger(r[0])||r[0]<0||r[0]>99||typeof r[1]!=='string'||!r[1].trim()||r[1].length>40||roster.has(r[0]))throw Error('Invalid or duplicate roster entry.');roster.add(r[0]);}
+ const records=new Map();
+ for(const g of [b.game,...b.history]){
+  if(!g||typeof g.opp!=='string'||typeof g.date!=='string'||typeof(g.notes??'')!=='string'||!PERIODS.includes(g.q)||!Array.isArray(g.events)||!Number.isSafeInteger(g.id)||g.id<=0)throw Error('A game needs review before migration.');
+  if(g.mode==='solo'&&g.focus!==null&&!roster.has(g.focus))throw Error('Invalid player-only focus.');
+  for(const e of g.events){
+   if(!e||!(PERIODS.includes(e.q)||(g.mode==='solo'&&e.q===null))||(g.mode==='solo'&&(e.type==='opp'||e.p!==g.focus)))throw Error('A stat event needs review.');
+   if(e.type==='opp'){if(e.p!==null||![1,2,3].includes(e.points))throw Error('Invalid opponent stat.');}
+   else if(!roster.has(e.p)||!Object.hasOwn(POINTS,e.type)||POINTS[e.type]!==e.points)throw Error('Invalid player stat.');
+  }
+  const key='legacy-game:'+g.id;
+  if(records.has(key))throw Error('Two game records share an ID. No records were merged.');
+  records.set(key,g);
+ }
+ if(b.version===2){
+  if(!b.preferences||typeof b.preferences!=='object'||Array.isArray(b.preferences))throw Error('Invalid backup preferences.');
+  for(const v of Object.values(b.preferences))if(v!==null&&typeof v!=='string')throw Error('Invalid backup preference.');
+  if(b.preferences['th-schedule-cache']){const d=JSON.parse(b.preferences['th-schedule-cache']);if(!Array.isArray(d.games)||!d.games.every(g=>typeof g.uid==='string'&&typeof g.opponent==='string'&&typeof g.date==='string'&&Number.isFinite(Date.parse(g.start))&&typeof g.venue==='string'))throw Error('Schedule cache needs review.');}
+ }
+ return {backup:b,raw,records,summary:{players:b.roster.length,saved:b.history.length,active:b.game.active===true||b.game.events.length>0,events:[b.game,...b.history].reduce((n,g)=>n+g.events.length,0)}};
+}
+function compare(incoming,existing){
+ let add=0,same=0,conflict=0;
+ for(const [key,g] of incoming.records){if(!existing.has(key))add++;else if(canonical(existing.get(key))===canonical(g))same++;else conflict++;}
+ return {add,same,conflict};
+}
+function stage(incoming,existing){
+ const plan=compare(incoming,existing);
+ if(plan.conflict)throw Error('Conflicting game ID. No records changed.');
+ return new Map([...existing,...incoming.records].map(([key,g])=>[key,JSON.parse(JSON.stringify(g))]));
+}
+
+const $=id=>document.getElementById(id);
+function set(id,value,pass){$(id).textContent=value;$(id).className='value '+(pass===undefined?'':pass?'pass':'fail')}
+$('run').onclick=()=>{
+ $('result').hidden=false;
+ try{
+  const original=JSON.stringify(fixture), incoming=parseBackup(original), initial=new Map(), staged=stage(incoming,initial), repeated=compare(incoming,staged);
+  const changed=JSON.parse(original);changed.history[0].notes='Conflicting fictional edit';
+  const altered=parseBackup(JSON.stringify(changed));let blocked=false;
+  try{stage(altered,staged)}catch{blocked=true}
+  const restored=JSON.parse(incoming.raw);restored.game=staged.get('legacy-game:'+restored.game.id);restored.history=restored.history.map(g=>staged.get('legacy-game:'+g.id));
+  const preservation=staged.size===incoming.records.size&&canonical(restored)===canonical(JSON.parse(original));
+  const duplicateSafe=repeated.add===0&&repeated.same===staged.size&&repeated.conflict===0;
+  const conflictSafe=blocked&&compare(incoming,staged).same===staged.size;
+  const unchanged=original===incoming.raw&&JSON.stringify(fixture)===original;
+  set('players',incoming.summary.players);set('saved',incoming.summary.saved);set('draft',incoming.summary.active?'Preserved':'None');set('events',incoming.summary.events);
+  set('preserved',preservation?'Passed':'Failed',preservation);set('duplicates',duplicateSafe?'0 new duplicates':'Failed',duplicateSafe);set('conflict',conflictSafe?'Blocked safely':'Failed',conflictSafe);set('original',unchanged?'Unchanged':'Failed',unchanged);
+  $('message').textContent=preservation&&duplicateSafe&&conflictSafe&&unchanged?'Local migration rehearsal passed. Nothing was uploaded.':'A check failed. Do not migrate real data.';
+ }catch(e){$('message').textContent='Test failed: '+e.message}
+};
+</script></body></html>
