@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Tahoma Hoops — Offline scoring test</title>
+<style>
+:root{color-scheme:dark;--bg:#0c1422;--panel:#17253a;--line:#35465e;--muted:#aab9cd;--gold:#ffd052;--text:#f0f4fa}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px system-ui,sans-serif;line-height:1.45}main{max-width:480px;margin:auto;padding:20px 14px 40px}header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:15px 13px;border:1px solid var(--line);border-radius:15px;background:var(--panel)}h1{font-size:20px;color:var(--gold);margin:0}header span{font-size:12px;color:var(--muted)}section{margin:12px 0;border:1px solid var(--line);border-radius:15px;background:var(--panel);padding:15px}h2{font-size:19px;margin:0 0 8px}p{margin:8px 0;color:var(--muted)}label{display:block;margin:10px 0 5px;font-weight:650}input{display:block;width:100%;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--text);font:16px system-ui;padding:12px}button{font:600 15px system-ui;color:var(--text);min-height:46px;border:1px solid var(--line);border-radius:9px;background:#26364b;padding:8px 12px;cursor:pointer}button.primary{background:var(--gold);color:#17253a;border-color:var(--gold)}button:disabled{opacity:.5;cursor:default}.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}.wide{width:100%;margin-top:8px}.status{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}.status:last-child{border:0}.status b{font-size:13px;text-align:right;color:var(--muted)}.status b[data-state="pass"]{color:#8aefbd}.status b[data-state="fail"]{color:#ffb0b4}#message{color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;min-height:1.5em}small{color:var(--muted)}[hidden]{display:none!important}button:focus-visible,input:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+</style>
+</head>
+<body><main>
+<header><h1>TAHOMA HOOPS</h1><span>v2.0 DEV · 03D</span></header>
+<section><h2>Offline scoring test</h2><p>Fictional points only. Use one regular Safari tab. Sign in and start online, then disconnect Wi-Fi and cellular data.</p></section>
+<section id="loginPanel"><h2>Sign in</h2>
+<form id="form"><label for="email">Email address</label><input id="email" type="email" autocomplete="username" required>
+<label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required>
+<button class="wide primary" id="signIn" disabled>Sign in</button></form></section>
+<section id="accountPanel" hidden><h2>Test account</h2><p id="who"></p>
+<button class="wide" id="signOut">Sign out</button></section>
+<section id="scorePanel" hidden><h2>Fictional scoreboard</h2>
+<div class="status"><span>Connection</span><b id="connection">Checking</b></div>
+<div class="status"><span>Cloud points</span><b id="cloud">—</b></div>
+<div class="status"><span>Pending points</span><b id="pending">—</b></div>
+<div class="status"><span>Device score</span><b id="score" style="font-size:28px;color:var(--gold)">—</b></div>
+<div class="status"><span>Sync status</span><b id="sync">Not started</b></div>
+<div class="status"><span>Cloud marker</span><b id="marker" style="max-width:60%;overflow-wrap:anywhere">—</b></div>
+<button id="start" class="wide primary">Load cloud score / start test</button>
+<button id="add" class="wide primary" disabled>+1 fictional point</button>
+<button id="retry" class="wide" disabled>Retry sync now</button>
+<p>Keep this page open during the offline test. Pending points are saved on this device and sync automatically when the connection returns.</p>
+</section>
+<p id="message" role="status" aria-live="polite">Loading sign-in…</p>
+<small>Only the dedicated fictional test queue is stored. No live app stats are accessed. Offline page launch and installed-app behavior are not tested here. Do not clear Safari data during this test.</small>
+</main>
+<script type="module">
+const firebaseConfig = {
+  apiKey: "AIzaSyACJPxE86S0z7ReCU3j8y99i24AIC3MBvk",
+  authDomain: "tahoma-hoops-dev.firebaseapp.com",
+  projectId: "tahoma-hoops-dev",
+  storageBucket: "tahoma-hoops-dev.firebasestorage.app",
+  messagingSenderId: "680807718343",
+  appId: "1:680807718343:web:8004e0e7c2826b427d0de2"
+};
+const API = "https://tahoma-hoops-api-dev.mattlockmon.workers.dev";
+const $=id=>document.getElementById(id);
+const say=s=>{$("message").textContent=s};
+const state=(id,label,kind="")=>{const e=$(id);e.textContent=label;e.dataset.state=kind};
+
+let auth,fns,model=null,owner=null,active=false,flushing=false,blocked=false,epoch=0;
+const endpoint="/test-record?sync=1";
+const key=uid=>"tahoma-dev:offline-demo:v1:"+uid;
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+function valid(m){
+ return m && Number.isInteger(m.base) && m.base>=0 && m.base<=100 &&
+ typeof m.marker==="string" && Array.isArray(m.queue) && m.base+m.queue.length<=100 &&
+ m.queue.every((op,i)=>op.expected===m.base+i&&typeof op.operation==="string"&&uuid.test(op.operation)) &&
+ new Set(m.queue.map(op=>op.operation)).size===m.queue.length;
+}
+function load(uid){
+ const raw=localStorage.getItem(key(uid));
+ if(raw===null)return null;
+ const m=JSON.parse(raw);if(!valid(m))throw Error("Invalid saved test queue. Do not clear it.");return m;
+}
+function persist(next){
+ if(!owner||!valid(next))throw Error("Invalid test state");
+ localStorage.setItem(key(owner),JSON.stringify(next));
+ model=next;render();
+}
+function render(){
+ state("connection",navigator.onLine?"Online":"Offline",navigator.onLine?"pass":"");
+ $("cloud").textContent=model?String(model.base):"—";
+ $("pending").textContent=model?String(model.queue.length):"—";
+ $("score").textContent=model?String(model.base+model.queue.length):"—";
+ $("marker").textContent=model?.marker||"—";
+ $("add").disabled=!active||!model||blocked||model.base+model.queue.length>=100;
+ $("start").disabled=flushing||!navigator.onLine||blocked;
+ $("retry").disabled=!active||blocked||flushing||!navigator.onLine;
+ $("signOut").disabled=!!model?.queue.length||flushing;
+}
+function status(label,kind=""){state("sync",label,kind);render()}
+async function request(token,method="GET",op){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+ try{
+  const r=await fetch(API+endpoint,{method,headers:{Authorization:"Bearer "+token,...(op?{"Content-Type":"application/json"}:{})},body:op?JSON.stringify(op):undefined,signal:controller.signal,credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer"});
+  return {status:r.status,ok:r.ok,data:await r.json()};
+ }finally{clearTimeout(timer)}
+}
+function headOk(h){return h&&Number.isInteger(h.revision)&&h.revision>=0&&h.revision<=100&&h.points===h.revision&&(h.revision===0||typeof h.marker==="string")}
+async function start(){
+ if(flushing||blocked||!auth.currentUser?.emailVerified)return;
+ const user=auth.currentUser, e=epoch;flushing=true;render();
+ try{
+  const saved=load(user.uid);
+  if(e!==epoch)return;
+  if(saved?.queue.length){model=saved;active=true;status("Pending points recovered");}
+  else{
+   const r=await request(await user.getIdToken());
+   if(e!==epoch)return;
+   if(!r.ok||!headOk(r.data.current))throw Error("Could not load cloud score");
+   const h=r.data.current;persist({base:h.revision,marker:h.marker||"",queue:[]});active=true;status("Ready · synced","pass");say("Disconnect Wi-Fi and cellular data, then add three fictional points.");
+  }
+ }catch(e){status("Start failed","fail");say(e.message||"Reconnect and retry.")}
+ finally{flushing=false;render();}
+ if(active&&model?.queue.length)void flush();
+}
+function add(){
+ if(!active||blocked||!model||model.base+model.queue.length>=100)return;
+ try{
+  const op={expected:model.base+model.queue.length,operation:crypto.randomUUID()};
+  persist({...model,queue:[...model.queue,op]});
+  status(navigator.onLine?"Pending sync":"Saved on device");
+  say("Point saved locally. Pending points are retained until the cloud confirms them.");
+  if(navigator.onLine)void flush();
+ }catch(e){status("Device save failed","fail");say("Point was not accepted. Local storage unavailable or full.")}
+}
+async function flush(){
+ if(!active||blocked||flushing||!model?.queue.length||!navigator.onLine)return;
+ const user=auth.currentUser,e=epoch;if(!user||user.uid!==owner)return;
+ flushing=true;status("Syncing…");
+ try{
+  while(e===epoch&&!blocked&&navigator.onLine&&model.queue.length){
+   const op=model.queue[0],token=await user.getIdToken();
+   if(e!==epoch||blocked)return;
+   const r=await request(token,"POST",op);
+   if(e!==epoch||blocked)return;
+   if(r.status===409){blocked=true;status("Conflict · queue retained","fail");say("Another edit changed the cloud score. Pending points are preserved; no overwrite attempted.");return}
+   const c=r.data.committed;
+   if(!r.ok||!headOk(c)||c.operation!==op.operation||c.revision!==op.expected+1)throw Error("Cloud did not confirm point");
+   persist({...model,base:c.revision,marker:c.marker,queue:model.queue.slice(1)});
+  }
+  if(!model.queue.length){status("All points synced","pass");say("Queue empty. All fictional points are confirmed in the cloud.");}
+  else status("Saved on device");
+ }catch(e){status("Pending · will retry");say("Connection or cloud unavailable. Pending points remain on device.")}
+ finally{flushing=false;render()}
+}
+$("start").onclick=start;$("add").onclick=add;$("retry").onclick=flush;
+addEventListener("offline",()=>{if(active&&model?.queue.length)status("Saved on device");else render()});
+addEventListener("online",()=>{render();void flush()});
+addEventListener("visibilitychange",()=>{if(!document.hidden){render();void flush()}});
+addEventListener("storage",e=>{if(owner&&e.key===key(owner)){blocked=true;status("Other tab detected","fail");say("Use only one test tab. This tab has stopped to protect the queue.");}});
+setInterval(()=>{render();if(navigator.onLine)void flush()},5000);
+try{
+ const [{initializeApp},sdk]=await Promise.all([
+  import("https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js"),
+  import("https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js")
+ ]);
+ fns=sdk;auth=fns.initializeAuth(initializeApp(firebaseConfig,"tahoma-hoops-dev-offline-test"),{persistence:fns.inMemoryPersistence});
+ fns.onAuthStateChanged(auth,user=>{
+  epoch++;owner=user?.uid||null;model=null;active=false;blocked=false;
+  $("loginPanel").hidden=!!user;$("accountPanel").hidden=!user;$("scorePanel").hidden=!user;
+  $("who").textContent=user?.email||"";
+  status("Not started");say(user?(user.emailVerified?"Load the cloud score to begin.":"Verified test email required."):"Sign in online to begin.");
+  if(user){try{model=load(user.uid);render();if(user.emailVerified&&model?.queue.length){active=true;status("Pending points recovered");void flush();}}catch(e){blocked=true;status("Stored queue error","fail");say(e.message);}}
+ });
+ $("form").onsubmit=async e=>{e.preventDefault();$("signIn").disabled=true;try{await fns.signInWithEmailAndPassword(auth,$("email").value.trim(),$("password").value);$("password").value="";}catch{say("Sign-in failed. Check your connection and credentials.");}finally{$("signIn").disabled=false}};
+ $("signOut").onclick=async()=>{if(!flushing&&!model?.queue.length)await fns.signOut(auth)};
+ $("signIn").disabled=false;
+}catch{say("Sign-in could not load. Reopen with internet.")}
+render();
+</script></body></html>
