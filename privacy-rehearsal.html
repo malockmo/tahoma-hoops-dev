@@ -1,0 +1,128 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Tahoma Hoops DEV · Privacy rehearsal</title><style>
+:root{color-scheme:dark;font:16px system-ui;background:#0c1422;color:#eef4fb}body{max-width:560px;margin:0 auto;padding:16px}section,header{background:#17253a;border:1px solid #35465e;border-radius:14px;padding:16px;margin-bottom:12px}h1,h2{color:#ffd052;margin:0 0 14px}h1{font-size:22px}h2{font-size:17px}p{line-height:1.45}small{color:#aab9cd}button,input{box-sizing:border-box;font:inherit;width:100%;padding:14px;border:1px solid #35465e;border-radius:10px;margin:5px 0;color:inherit;background:#0c1422}button{background:#26364b;font-weight:700;min-height:44px}button.primary{background:#ffd052;color:#17253a}button:disabled{opacity:.45}label{display:block;margin-top:8px} [hidden]{display:none!important}.status{color:#8aefbd;overflow-wrap:anywhere} .stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}.stats div{background:#0c1422;padding:12px;border-radius:8px} .stats strong{display:block;font-size:24px;color:#ffd052}
+</style></head><body><header><h1>TAHOMA HOOPS · DEV</h1><small>Phase 11A — Shared-device privacy rehearsal</small></header>
+<section><h2>Test account</h2><p id="account">Signed out</p><form id="login"><label>Email<input type="email" id="email" autocomplete="username" required></label><label>Password<input type="password" id="password" autocomplete="current-password" required></label><button class="primary" type="submit">Sign in to test account</button></form><button id="logout" hidden>Sign out &amp; remove local copy</button><p><small>Temporary sign-in only. Use the existing verified test accounts. No real player data.</small></p></section>
+<section><h2>Fictional cloud season</h2><p id="status" class="status" role="status">Sign in to check your own cloud copy.</p><button id="download" class="primary" disabled>Check and download fictional season</button><div id="summary" hidden></div></section>
+<section><h2>Device storage check</h2><p id="device" class="status" role="status">Checking…</p><small>This test uses its own storage. It does not change Phase 9, the cloud season, or the live app. It does not delete files you previously exported. The downloaded demo data is not encrypted.</small></section>
+<script type="module">
+const seasonCanon=x=>Array.isArray(x)?x.map(seasonCanon):x!==null&&typeof x==="object"?Object.fromEntries(Object.keys(x).sort().map(k=>[k,seasonCanon(x[k])])):x;
+const seasonSame=(a,b)=>JSON.stringify(seasonCanon(a))===JSON.stringify(seasonCanon(b));
+const seasonSchedule={"games":[{"date":"2026-12-19","opponent":"Demo Bears","start":"2026-12-19T18:00:00Z","status":"CONFIRMED","uid":"demo-game-2","venue":"Demo Gym"},{"date":"2026-12-23","opponent":"Demo Tigers","start":"2026-12-23T18:00:00Z","status":"CONFIRMED","uid":"demo-game-7","venue":"Demo Gym"}],"updatedAt":"2026-12-20T00:00:00Z"};
+function seasonFromRaw(r){return seasonCanon({roster:JSON.parse(r["th-roster"]),game:JSON.parse(r["th-game"]),history:JSON.parse(r["th-history"]),schedule:JSON.parse(r["th-schedule-cache"])});}
+function validSeasonSnapshot(s) {
+  const obj=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
+  const keys=(x,allowed)=>obj(x)&&Object.keys(x).every(k=>allowed.includes(k));
+  const num=(n,max)=>Number.isSafeInteger(n)&&n>=0&&n<=max;
+  const qs=["Q1","Q2","Q3","Q4","OT"];
+  const pts={"2M":2,"3M":3,"1M":1,"2X":0,"3X":0,"1X":0,REB:0,AST:0,STL:0,BLK:0,TO:0,PF:0};
+  if(!keys(s,["roster","game","history","schedule"])||seasonSame(s.schedule,seasonSchedule)===false||!Array.isArray(s.history)||s.history.length>50||
+     JSON.stringify(s.roster)!==JSON.stringify([[4,"Demo Alex"],[12,"Demo Jordan"],[23,"Demo Taylor"]]))return false;
+  const ids=new Set();
+  return [s.game,...s.history].every((g,i)=>{
+    if(!keys(g,["id","opp","date","q","events","notes","mode","focus","active","finalUs","finalThem","scoreUnknown","resultOnly","excludeResult","scheduleUid"])||
+       !num(g.id,Number.MAX_SAFE_INTEGER)||ids.has(g.id)||!["","Opponent","Demo Opponent","Demo Team","Demo Hawks","Demo Bears","Demo Eagles","Demo Foxes","Demo Owls","Demo Tigers"].includes(g.opp)||
+       typeof g.date!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(g.date)||!["","Fictional test record"].includes(g.notes)||("scheduleUid" in g&&![null,"","demo-game-2","demo-game-7"].includes(g.scheduleUid))||
+       !qs.includes(g.q)||!["team","solo"].includes(g.mode)||![null,4,12,23].includes(g.focus)||
+       !Array.isArray(g.events)||g.events.length>1000||
+       ["active","scoreUnknown","resultOnly","excludeResult"].some(k=>k in g&&typeof g[k]!=="boolean")||
+       ((("finalUs" in g)||("finalThem" in g))&&(!num(g.finalUs,999)||!num(g.finalThem,999)))||
+       (i>0&&g.active===true))return false;
+    ids.add(g.id);
+    return g.events.every(e=>keys(e,["type","points","p","q"])&&
+      (g.mode==="solo"?e.q===null&&e.p===g.focus&&e.type!=="opp":qs.includes(e.q))&&
+      (e.type==="opp"?e.p===null&&[1,2,3].includes(e.points):[4,12,23].includes(e.p)&&Object.hasOwn(pts,e.type)&&e.points===pts[e.type]));
+  });
+}
+
+
+const $=id=>document.getElementById(id);
+const KEY="tahoma-dev:phase11a-privacy-v1";
+const URL="https://tahoma-hoops-api-dev.mattlockmon.workers.dev";
+const config={apiKey:"AIzaSyACJPxE86S0z7ReCU3j8y99i24AIC3MBvk",authDomain:"tahoma-hoops-dev.firebaseapp.com",projectId:"tahoma-hoops-dev",storageBucket:"tahoma-hoops-dev.firebasestorage.app",messagingSenderId:"680807718343",appId:"1:680807718343:web:8004e0e7c2826b427d0de2"};
+let sdk,auth,user=null,busy=false,epoch=0;
+function erase(){
+ localStorage.removeItem(KEY);
+ if(localStorage.getItem(KEY)!==null)throw Error("Local copy could not be removed.");
+}
+function hide(){ $("summary").replaceChildren(); $("summary").hidden=true; }
+function device(){
+ try{const exists=localStorage.getItem(KEY)!==null;$("device").textContent=exists?"A fictional copy is on this device.":"No Phase 11A local copy stored.";return exists}
+ catch(e){$("device").textContent="Device storage unavailable.";return null}
+}
+function paint(){
+ $("login").hidden=!!auth?.currentUser;
+ $("logout").hidden=!auth?.currentUser;
+ $("logout").disabled=busy;
+ $("download").disabled=busy||!user||!navigator.onLine;
+ $("login").querySelector("button").disabled=busy;
+ device();
+}
+async function request(path,u){
+ const token=await u.getIdToken();
+ const r=await fetch(URL+path,{headers:{Authorization:"Bearer "+token},cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer"});
+ const d=await r.json();if(!r.ok)throw Error(d.error||"Request failed.");return d;
+}
+function show(c){
+ const h=c.snapshot.history; const active=c.snapshot.game;
+ const games=h.filter(g=>!g.excludeResult&&Number.isInteger(g.finalUs)&&Number.isInteger(g.finalThem));
+ const wins=games.filter(g=>g.finalUs>g.finalThem).length, losses=games.filter(g=>g.finalUs<g.finalThem).length;
+ const items=[["Cloud revision",c.revision],["Roster players",c.snapshot.roster.length],["Saved records",h.length],["Known results",games.length],["Record",wins+"–"+losses],["Active game",active?.active?"Yes":"No"]];
+ const grid=document.createElement("div");grid.className="stats";
+ for(const [label,value] of items){const cell=document.createElement("div"),num=document.createElement("strong");num.textContent=value;cell.append(num,document.createTextNode(label));grid.append(cell)}
+ $("summary").replaceChildren(grid);$("summary").hidden=false;
+}
+async function verify(u){
+ const n=++epoch;user=null;hide();paint();
+ $("account").textContent=u?"Checking verified account…":"Signed out";
+ if(!u){try{erase();$("status").textContent="Signed out · local copy removed."}catch(e){$("status").textContent=e.message}paint();return}
+ try{
+  await u.reload();const d=await request("/me",u);
+  if(n!==epoch||auth.currentUser?.uid!==u.uid)return;
+  if(!d.authenticated||!d.emailVerified||!u.emailVerified)throw Error("Account not verified.");
+  // Every sign-in starts empty. A prior session's snapshot is never reused.
+  erase();user=u;$("account").textContent="Verified · "+u.email;$("status").textContent="Ready to check your own fictional cloud season.";
+ }catch(e){if(n===epoch){$("account").textContent="Account verification unavailable.";$("status").textContent=e.message}}
+ finally{paint()}
+}
+$("login").onsubmit=async e=>{
+ e.preventDefault();if(busy||!auth)return;busy=true;paint();
+ try{erase();await sdk.signInWithEmailAndPassword(auth,$("email").value.trim(),$("password").value)}
+ catch(e){$("status").textContent="Sign-in failed. Check your account and connection."}
+ finally{$("password").value="";busy=false;paint()}
+};
+$("download").onclick=async()=>{
+ if(busy||!user)return;busy=true;paint();hide();const u=user,n=epoch;
+ try{
+  erase();const d=await request("/test-record?seasonlive=1",u);
+  if(n!==epoch||u!==user||auth.currentUser?.uid!==u.uid)throw Error("Account changed.");
+  if(d.current===null){$("status").textContent="No fictional cloud season for this account.";return}
+  const c=d.current;
+  if(!c||!Number.isInteger(c.revision)||c.revision<1||c.revision>200||!validSeasonSnapshot(c.snapshot))throw Error("Unrecognized fictional cloud copy.");
+  const raw=JSON.stringify({owner:u.uid,revision:c.revision,snapshot:c.snapshot});
+  localStorage.setItem(KEY,raw);
+  if(localStorage.getItem(KEY)!==raw)throw Error("Local copy could not be verified.");
+  show(c);$("status").textContent="Read-only download verified · revision "+c.revision;
+ }catch(e){hide();try{erase()}catch(_){}$("status").textContent=e.message}
+ finally{busy=false;paint()}
+};
+$("logout").onclick=async()=>{
+ if(busy||!auth?.currentUser)return;
+ if(!confirm("Remove this rehearsal’s downloaded fictional copy and sign out? The cloud copy is unchanged."))return;
+ busy=true;++epoch;user=null;hide();paint();
+ try{erase();await sdk.signOut(auth);$("email").value="";$("password").value="";$("status").textContent="Signed out · local copy removed."}
+ catch(e){$("status").textContent="Sign-out not completed: "+e.message+". Retry."}
+ finally{busy=false;paint()}
+};
+window.addEventListener("storage",e=>{if(e.key===KEY||e.key===null){hide();$("status").textContent="Device storage changed in another tab. Reopen this rehearsal.";user=null;++epoch;paint()}});
+window.addEventListener("online",paint);window.addEventListener("offline",paint);
+window.addEventListener("pagehide",()=>{hide();try{erase()}catch(_){}});
+window.addEventListener("pageshow",e=>{if(e.persisted){hide();try{erase()}catch(_){}paint()}});
+try{
+ // Clear any residue before authentication; never display saved data on launch.
+ erase();paint();
+ const [app,authSdk]=await Promise.all([import("https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js"),import("https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js")]);
+ sdk=authSdk;auth=sdk.initializeAuth(app.initializeApp(config,"tahoma-hoops-dev-phase11a-privacy-v1"),{persistence:sdk.inMemoryPersistence});
+ sdk.onAuthStateChanged(auth,verify);
+}catch(e){$("status").textContent="Rehearsal setup unavailable. Open online and retry."; $("login").querySelector("button").disabled=true}
+
+</script></body></html>
