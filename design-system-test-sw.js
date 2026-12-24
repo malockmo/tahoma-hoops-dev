@@ -1,4 +1,4 @@
-const CACHE = "tahoma-dev-design-system-v1-shell-v6";
+const CACHE = "tahoma-dev-design-system-v1-shell-v7";
 const PAGE = new URL("./design-system-test.html", self.location.href).href;
 self.addEventListener("install", event => {
   event.waitUntil((async () => {
