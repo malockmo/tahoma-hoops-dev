@@ -1,0 +1,10 @@
+{
+  "id": "./release-integration-test.html",
+  "name": "Tahoma Hoops DEV 11B",
+  "short_name": "Hoops DEV 11B",
+  "start_url": "./release-integration-test.html",
+  "scope": "./release-integration-test.html",
+  "display": "standalone",
+  "theme_color": "#0c1422",
+  "background_color": "#0c1422"
+}
