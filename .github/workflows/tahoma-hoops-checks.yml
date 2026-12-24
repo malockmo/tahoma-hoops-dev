@@ -1,0 +1,102 @@
+name: Tahoma Hoops - checks
+on:
+  workflow_dispatch:
+    inputs:
+      require_full_regression:
+        description: Require the optional full regression test package
+        type: boolean
+        default: false
+  push:
+    paths:
+      - 'design-system-test.html'
+      - 'design-system-test-sw.js'
+      - 'design-system-test.webmanifest'
+      - 'automation/**'
+      - '.github/workflows/tahoma-hoops-checks.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout DEV source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up Node 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Check current DEV frontend
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import vm from 'node:vm';
+          const html = readFileSync('design-system-test.html', 'utf8');
+          const sw = readFileSync('design-system-test-sw.js', 'utf8');
+          const manifest = JSON.parse(readFileSync('design-system-test.webmanifest', 'utf8'));
+          let scripts = 0;
+          for (const m of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)) {
+            if (m[1].trim()) { new vm.Script(m[1]); scripts++; }
+          }
+          assert.ok(scripts > 0, 'Missing inline application script');
+          new vm.Script(sw);
+          assert.equal(manifest.start_url, './design-system-test.html');
+          assert.equal(manifest.scope, './design-system-test.html');
+          assert.ok(html.includes('tahoma-hoops-dev.firebaseapp.com'), 'DEV Firebase configuration missing');
+          assert.ok(html.includes('tahoma-hoops-api-dev.mattlockmon.workers.dev'), 'DEV Worker URL missing');
+          assert.ok(!html.includes('tahoma-hoops-prod.firebaseapp.com'), 'PROD Firebase config in DEV frontend');
+          assert.ok(!html.includes('tahoma-hoops-api-prod.mattlockmon.workers.dev'), 'PROD Worker URL in DEV frontend');
+          console.log('PASS: frontend and service worker syntax, manifest, environment isolation checks');
+          JS
+      - name: Full regression tests (when installed)
+        env:
+          REQUIRE_FULL: ${{ inputs.require_full_regression || false }}
+        shell: bash
+        run: |
+          if [ ! -f automation/run-regression.sh ]; then
+            if [ "$REQUIRE_FULL" = "true" ]; then
+              echo "::error::Full regression package not installed"; exit 1
+            fi
+            echo "::notice::Full regression package not installed; running basic checks only."
+            echo 'Full regression package: not installed' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          bash automation/run-regression.sh
+          echo 'Full local regression: passed' >> "$GITHUB_STEP_SUMMARY"
+      - name: Read-only API smoke tests (DEV and PROD)
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          const dev = 'https://tahoma-hoops-api-dev.mattlockmon.workers.dev';
+          const prod = 'https://tahoma-hoops-api-prod.mattlockmon.workers.dev';
+          async function get(base, path, status) {
+            const r = await fetch(base + path, {
+              method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15000),
+              headers: { Accept: 'application/json' }
+            });
+            assert.equal(r.status, status, base + path + ' HTTP status');
+            return await r.json();
+          }
+          const d = await get(dev, '/health', 200);
+          assert.equal(d.service, 'Tahoma Hoops development API');
+          assert.equal(d.database, 'connected');
+          assert.equal(d.tables, 8);
+          assert.equal((await get(dev, '/me', 401)).error, 'Authentication required');
+          const p = await get(prod, '/health', 200);
+          assert.equal(p.service, 'Tahoma Hoops production API');
+          assert.equal(p.environment, 'production');
+          assert.equal(p.database, 'connected');
+          assert.equal(p.schemaVersion, 1);
+          assert.equal(p.tables, 9);
+          assert.equal(p.dataAccess, 'disabled');
+          assert.equal((await get(prod, '/test-record', 404)).error, 'Not found');
+          console.log('PASS: DEV health and auth gate; PROD health and disabled data route');
+          JS
+          echo 'Read-only DEV/PROD API smoke tests: passed' >> "$GITHUB_STEP_SUMMARY"
