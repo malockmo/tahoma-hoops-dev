@@ -1,0 +1,87 @@
+name: Tahoma Hoops - DEV Worker audit
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read-only DEV Worker verification
+        env:
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os, re, json, hashlib, base64, http.client
+          from pathlib import Path
+
+          account = os.environ["CF_ACCOUNT"]
+          token = os.environ["CF_TOKEN"]
+          worker = "tahoma-hoops-api-dev"
+          db = "c83f2e1e-25e8-4604-963b-c69ab1c91c92"
+          summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+
+          def report(message):
+              print(message)
+              with summary.open("a") as f:
+                  f.write(message + "\n\n")
+
+          def require(ok, message):
+              if not ok:
+                  report("FAILED: " + message)
+                  raise SystemExit(1)
+
+          def get(path, label):
+              conn = http.client.HTTPSConnection("api.cloudflare.com", timeout=25)
+              try:
+                  conn.request("GET", "/client/v4/accounts/" + account + path,
+                               headers={"Authorization": "Bearer " + token})
+                  response = conn.getresponse()
+                  require(response.status == 200, label + ": HTTP " + str(response.status))
+                  data = json.loads(response.read())
+                  require(data.get("success") is True, label + ": API rejected request")
+                  return data["result"]
+              except Exception:
+                  require(False, label + ": invalid response or connection error")
+              finally:
+                  conn.close()
+
+          require(re.fullmatch("[0-9a-fA-F]{32}", account) and token, "Missing or invalid GitHub secrets")
+          path = "/workers/scripts/" + worker + "/deployments"
+          active = get(path, "Deployment read")["deployments"][0]
+          versions = active["versions"]
+          require(len(versions) == 1 and versions[0]["percentage"] == 100, "Expected one active version")
+          vid = versions[0]["version_id"]
+          require(re.fullmatch("[0-9a-fA-F-]{36}", vid), "Invalid version identifier")
+          v = get("/workers/workers/" + worker + "/versions/" + vid + "?include=modules", "Version read")
+          require(v.get("id") == vid, "Version identity mismatch")
+          report("Authenticated DEV Worker read: passed")
+          report("Active version: " + vid)
+
+          bindings = v.get("bindings", [])
+          require(len(bindings) == 1 and bindings[0].get("name") == "DB"
+                  and bindings[0].get("type") == "d1"
+                  and (bindings[0].get("database_id") or bindings[0].get("id")) == db,
+                  "Unexpected bindings or DEV database ID")
+          report("DEV database binding: passed")
+          require(v.get("compatibility_date") == "2026-12-20"
+                  and not v.get("compatibility_flags"), "Runtime configuration mismatch")
+          report("Runtime date and flags: passed")
+
+          modules = v.get("modules") or []
+          require(len(modules) == 1 and modules[0].get("content_base64"), "Expected one source module")
+          raw = base64.b64decode(modules[0]["content_base64"], validate=True)
+          digest = hashlib.sha256(raw.replace(b"\r\n", b"\n").strip()).hexdigest()
+          known = {
+              "a7ba0fa4ddf4546c7ae8c7948288611542a989dc13580262a6491516bf3e5fa2": "Phase 9",
+              "1c173370ac4ce570f0777cd3a1707ba72d20c3eb966120f2348a77f4b2725e16": "Phase 8",
+              "8d23d930bb7c1f36e8ed9651895549ef6fed448c4978b59e84eb94ab688e4812": "Phase 5"
+          }
+          report("Source SHA-256: " + digest)
+          require(get(path, "Deployment recheck")["deployments"][0]["versions"] == versions,
+                  "Active deployment changed during audit")
+          report("Known source match: " + known.get(digest, "Unmatched - review needed before deployment"))
+          report("Read-only audit complete. No deployment or database changes requested.")
+          PY
