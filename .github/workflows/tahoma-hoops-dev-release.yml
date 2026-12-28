@@ -1,0 +1,143 @@
+name: Tahoma Hoops - DEV release
+on:
+  workflow_dispatch:
+    inputs:
+      version_to_deploy:
+        description: Leave blank to stage only. Enter a reviewed staged version ID to deploy.
+        type: string
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: tahoma-hoops-dev-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Regression and syntax checks
+        run: |
+          bash automation/run-regression.sh
+          node --check .github/tahoma-hoops-dev-worker.mjs
+      - name: Stage or deploy verified DEV baseline
+        env:
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TARGET: ${{ inputs.version_to_deploy }}
+        run: |
+          python3 - <<'PY'
+          import os, re, json, hashlib, base64, http.client, time
+          from pathlib import Path
+          def check(ok, message):
+              if not ok:
+                  raise RuntimeError(message)
+          def report(message):
+              print(message)
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+                  f.write(message + '\n\n')
+          account, token = os.environ['CF_ACCOUNT'], os.environ['CF_TOKEN']
+          check(re.fullmatch('[a-fA-F0-9]{32}', account) and token, 'Invalid secrets')
+          worker = 'tahoma-hoops-api-dev'
+          versions = '/workers/workers/' + worker + '/versions'
+          deployments = '/workers/scripts/' + worker + '/deployments'
+          expected = 'a7ba0fa4ddf4546c7ae8c7948288611542a989dc13580262a6491516bf3e5fa2'
+          db = 'c83f2e1e-25e8-4604-963b-c69ab1c91c92'
+          def api(method, path, body=None):
+              c = http.client.HTTPSConnection('api.cloudflare.com', timeout=25)
+              try:
+                  c.request(method, '/client/v4/accounts/' + account + path,
+                      body=json.dumps(body) if body is not None else None,
+                      headers={'Authorization':'Bearer '+token, 'Content-Type':'application/json'})
+                  r = c.getresponse()
+                  data = json.loads(r.read())
+                  check(r.status in (200,201) and data.get('success') is True,
+                        method + ' rejected: HTTP ' + str(r.status))
+                  return data['result']
+              finally:
+                  c.close()
+          def active():
+              a = api('GET', deployments)['deployments'][0]['versions']
+              check(len(a)==1 and a[0]['percentage']==100, 'Unexpected traffic split')
+              return a[0]['version_id']
+          def digest(raw):
+              return hashlib.sha256(raw.replace(b'\r\n', b'\n').strip()).hexdigest()
+          def verify(vid):
+              check(re.fullmatch('[a-fA-F0-9-]{36}', vid), 'Invalid version ID')
+              v = api('GET', versions+'/'+vid+'?include=modules')
+              b = v.get('bindings', [])
+              check(v['id']==vid and len(b)==1 and b[0]['type']=='d1'
+                    and b[0]['name']=='DB' and (b[0].get('database_id') or b[0].get('id'))==db,
+                    'Unexpected DEV binding')
+              check(v.get('compatibility_date')=='2026-12-20'
+                    and not v.get('compatibility_flags'), 'Unexpected runtime')
+              m = v.get('modules') or []
+              check(len(m)==1 and digest(base64.b64decode(m[0]['content_base64'],validate=True))==expected,
+                    'Unexpected Worker source')
+              return v
+          raw = Path('.github/tahoma-hoops-dev-worker.mjs').read_bytes()
+          check(digest(raw)==expected, 'Repository source is not the audited Phase 9 baseline')
+          old = active()
+          current = verify(old)
+          report('Repository and active DEV source: verified Phase 9')
+          report('Current active version: '+old)
+          target = os.environ.get('TARGET','').strip()
+          if not target:
+              module = current['modules'][0]
+              payload = {'main_module':module['name'],
+                         'modules':[{'name':module['name'],'content_type':'application/javascript+module',
+                                     'content_base64':base64.b64encode(raw).decode()}],
+                         'compatibility_date':'2026-12-20','compatibility_flags':[],
+                         'bindings':[{'name':'DB','type':'inherit','version_id':old}]}
+              for key in ('cache_options','limits','placement'):
+                  if current.get(key):
+                      payload[key] = current[key]
+              staged = api('POST', versions+'?deploy=false', payload)['id']
+              candidate = verify(staged)
+              for key in ('cache_options','limits','placement'):
+                  check(candidate.get(key)==current.get(key), 'Version config differs: '+key)
+              check(active()==old, 'Active deployment changed unexpectedly')
+              report('Staged version: '+staged)
+              report('No traffic switched. No database mutations requested.')
+          else:
+              check(target != old, 'Version already active')
+              candidate = verify(target)
+              for key in ('cache_options','limits','placement'):
+                  check(candidate.get(key)==current.get(key), 'Version config differs: '+key)
+              check(active()==old, 'Active version changed; retry after review')
+              def switch(vid):
+                  api('POST', deployments, {'strategy':'percentage',
+                      'versions':[{'version_id':vid,'percentage':100}]})
+              def smoke():
+                  c = http.client.HTTPSConnection(worker+'.mattlockmon.workers.dev',timeout=10)
+                  try:
+                      c.request('GET','/health')
+                      r = c.getresponse()
+                      d = json.loads(r.read())
+                      check(r.status==200 and d.get('service')=='Tahoma Hoops development API'
+                            and d.get('database')=='connected' and d.get('tables')==8, 'DEV health check failed')
+                  finally:
+                      c.close()
+              smoke()
+              try:
+                  switch(target)
+                  for _ in range(3):
+                      time.sleep(3)
+                      smoke()
+                  check(active()==target, 'Deployment not active')
+              except Exception:
+                  if active()==target:
+                      switch(old)
+                      check(active()==old, 'Rollback verification failed')
+                      smoke()
+                      report('Previous DEV version restored')
+                  raise
+              report('DEV deployment and health checks passed: '+target)
+          PY
