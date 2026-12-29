@@ -1,0 +1,10 @@
+{
+  "id": "./cloud-sync-preview.html",
+  "name": "Tahoma Hoops DEV 12C.2",
+  "short_name": "Hoops DEV 12C.2",
+  "start_url": "./cloud-sync-preview.html",
+  "scope": "./cloud-sync-preview.html",
+  "display": "standalone",
+  "theme_color": "#101827",
+  "background_color": "#101827"
+}
