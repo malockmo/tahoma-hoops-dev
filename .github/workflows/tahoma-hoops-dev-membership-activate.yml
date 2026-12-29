@@ -102,8 +102,9 @@ jobs:
                   try:
                       c.request(method,route,body='{}' if method=='POST' else None,headers={'Content-Type':'application/json'})
                       r=c.getresponse()
+                      print(f'DEV smoke: {method} {route} expected={status} actual={r.status}', flush=True)
+                      check(r.status==status,f'DEV smoke check failed: {method} {route} expected={status} actual={r.status}')
                       data=json.loads(r.read())
-                      check(r.status==status,'DEV smoke check failed: '+route)
                       if status==200:
                           check(data.get('service')=='Tahoma Hoops development API' and data.get('database')=='connected' and data.get('tables')==8,'Foundation health failed')
                       else:
@@ -117,8 +118,8 @@ jobs:
           check(active()==old,'Active version changed')
           try:
               switch(target)
-              for _ in range(3):
-                  time.sleep(3)
+              for attempt in range(3):
+                  time.sleep(10 if attempt==0 else 3)
                   smoke(True)
               check(active()==target,'Deployment not active')
           except Exception:
