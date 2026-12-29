@@ -92,34 +92,60 @@ jobs:
           candidate = verify(target, candidate_hash)
           for key in ('cache_options','limits','placement'):
               check(candidate.get(key)==current.get(key), 'Version config differs: '+key)
-          def smoke(members=False):
+          def smoke(members=False, baseline=False, allow_propagation=False):
               routes=[('GET','/health',200),('GET','/me',401),('GET','/dev/team-access',401)]
-              routes += [('POST','/dev/team-invitations/demo-team-a/'+a,401) for a in ('issue','accept','revoke')]
+              routes += [('POST','/dev/team-invitations/'+team+'/'+a,401) for team in ('demo-team-a','demo-team-b') for a in ('issue','accept','revoke')]
               if members:
                   routes += [(method,'/dev/team-memberships/'+team+suffix,401) for team in ('demo-team-a','demo-team-b') for method,suffix in [('GET',''),('POST','/remove')]]
+              propagating=False
               for method,route,status in routes:
                   c=http.client.HTTPSConnection(worker+'.mattlockmon.workers.dev',timeout=12)
                   try:
-                      c.request(method,route,body='{}' if method=='POST' else None,headers={'Content-Type':'application/json'})
+                      c.request(method,route,body='{}' if method=='POST' else None,headers={'Content-Type':'application/json','Origin':'https://malockmo.github.io','Cache-Control':'no-cache'})
                       r=c.getresponse()
-                      print(f'DEV smoke: {method} {route} expected={status} actual={r.status}', flush=True)
+                      try:
+                          data=json.loads(r.read())
+                      except (ValueError,UnicodeError):
+                          data={}
+                      check(isinstance(data,dict),'Unexpected response shape: '+route)
+                      check(r.getheader('Cache-Control')=='no-store','Unexpected cache policy: '+route)
+                      is_member=route.startswith('/dev/team-memberships/')
+                      old_status,old_error=(404,'Not found') if method=='GET' else (405,'Method not allowed')
+                      old_denial=is_member and r.status==old_status and data=={'error':old_error}
+                      known_error=data.get('error') if data.get('error') in ('Authentication required','Not found','Method not allowed') else 'other'
+                      print(f'DEV smoke: {method} {route} expected={old_status if baseline and is_member else status} actual={r.status} ({known_error})',flush=True)
+                      if baseline and is_member:
+                          check(old_denial,'Unexpected baseline membership response: '+route)
+                          continue
+                      if allow_propagation and old_denial:
+                          propagating=True
+                          continue
                       check(r.status==status,f'DEV smoke check failed: {method} {route} expected={status} actual={r.status}')
-                      data=json.loads(r.read())
                       if status==200:
                           check(data.get('service')=='Tahoma Hoops development API' and data.get('database')=='connected' and data.get('tables')==8,'Foundation health failed')
                       else:
-                          check(data.get('error')=='Authentication required','Anonymous check failed')
+                          check(data=={'error':'Authentication required'},'Anonymous check failed: '+route)
                   finally:
                       c.close()
+              return not propagating
           def switch(vid):
               api('POST', deployments, {'strategy':'percentage','versions':[{'version_id':vid,'percentage':100}]})
-          smoke()
+          smoke(True, baseline=True)
+          report('Live baseline membership denial fingerprints verified: GET 404 Not found / POST 405 Method not allowed.')
           report('Removal schema and zero active rehearsal memberships/enrollments verified separately via DEV D1 dashboard; workflow does not query or mutate D1.')
           check(active()==old,'Active version changed')
           try:
               switch(target)
-              for attempt in range(3):
-                  time.sleep(10 if attempt==0 else 3)
+              time.sleep(15)
+              for attempt in range(5):
+                  check(active()==target,'Deployment not active')
+                  if smoke(True, allow_propagation=True):
+                      break
+                  check(attempt<4,'Deployment did not propagate safely')
+                  time.sleep(10)
+              for _ in range(2):
+                  time.sleep(3)
+                  check(active()==target,'Deployment not active')
                   smoke(True)
               check(active()==target,'Deployment not active')
           except Exception:
