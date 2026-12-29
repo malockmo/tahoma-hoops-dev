@@ -1,0 +1,134 @@
+name: Tahoma Hoops - DEV 12C.3C membership management (activate reviewed schema)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tahoma-hoops-dev-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && github.repository == 'malockmo/tahoma-hoops-dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Regression and syntax checks
+        run: |
+          bash automation/run-regression.sh
+          echo "Baseline regression passed; candidate checked in next step"
+      - name: Verify and activate reviewed DEV candidate
+        env:
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os, re, json, hashlib, base64, http.client, time, gzip, subprocess, tempfile
+          from pathlib import Path
+          def check(ok, message):
+              if not ok:
+                  raise RuntimeError(message)
+          def report(message):
+              print(message)
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+                  f.write(message + '\n\n')
+          account, token = os.environ['CF_ACCOUNT'], os.environ['CF_TOKEN']
+          check(re.fullmatch('[a-fA-F0-9]{32}', account) and token, 'Invalid secrets')
+          worker = 'tahoma-hoops-api-dev'
+          versions = '/workers/workers/' + worker + '/versions'
+          deployments = '/workers/scripts/' + worker + '/deployments'
+          expected = '1f0bb1910ec97bf29905fa705f6d418955d47e8ffda21d3fe1ccd558bacfacae'
+          candidate_hash = '462043b2288a3a514c1f3ad3cd64b592554632f4ab49b7c50e9ac57280e47474'
+          db = 'c83f2e1e-25e8-4604-963b-c69ab1c91c92'
+          def api(method, path, body=None):
+              c = http.client.HTTPSConnection('api.cloudflare.com', timeout=25)
+              try:
+                  c.request(method, '/client/v4/accounts/' + account + path,
+                      body=json.dumps(body) if body is not None else None,
+                      headers={'Authorization':'Bearer '+token, 'Content-Type':'application/json'})
+                  r = c.getresponse()
+                  data = json.loads(r.read())
+                  check(r.status in (200,201) and data.get('success') is True,
+                        method + ' rejected: HTTP ' + str(r.status))
+                  return data['result']
+              finally:
+                  c.close()
+          def active():
+              a = api('GET', deployments)['deployments'][0]['versions']
+              check(len(a)==1 and a[0]['percentage']==100, 'Unexpected traffic split')
+              return a[0]['version_id']
+          def digest(raw):
+              return hashlib.sha256(raw.replace(b'\r\n', b'\n').strip()).hexdigest()
+          def verify(vid, source_hash):
+              check(re.fullmatch('[a-fA-F0-9-]{36}', vid), 'Invalid version ID')
+              v = api('GET', versions+'/'+vid+'?include=modules')
+              b = v.get('bindings', [])
+              bindings = {entry['name']:entry for entry in b}
+              d = bindings.get('DB', {})
+              secret = bindings.get('FIREBASE_API_KEY', {})
+              check(v['id']==vid and len(b)==2 and d.get('type')=='d1'
+                    and (d.get('database_id') or d.get('id'))==db
+                    and secret.get('type')=='secret_text',
+                    'Expected DEV database and FIREBASE_API_KEY secret; no changes made')
+              check(v.get('compatibility_date')=='2026-12-20'
+                    and not v.get('compatibility_flags'), 'Unexpected runtime')
+              m = v.get('modules') or []
+              check(len(m)==1 and digest(base64.b64decode(m[0]['content_base64'],validate=True))==source_hash,
+                    'Unexpected Worker source')
+              return v
+          report('Candidate previously tested in stage run 52580457407; exact source hash checked below.')
+          old = active()
+          current = verify(old, expected)
+          report('Active DEV invitation source, database and secret binding: verified')
+          report('Current active version: '+old)
+          old_id = '5ee11150-8a9c-40c6-936a-6990ec076986'
+          target = '67d63a65-9cf3-4012-b14f-3e6bc1dd7fb9'
+          check(old==old_id, 'Unexpected active DEV version; stop for review')
+          candidate = verify(target, candidate_hash)
+          for key in ('cache_options','limits','placement'):
+              check(candidate.get(key)==current.get(key), 'Version config differs: '+key)
+          def smoke(members=False):
+              routes=[('GET','/health',200),('GET','/me',401),('GET','/dev/team-access',401)]
+              routes += [('POST','/dev/team-invitations/demo-team-a/'+a,401) for a in ('issue','accept','revoke')]
+              if members:
+                  routes += [(method,'/dev/team-memberships/'+team+suffix,401) for team in ('demo-team-a','demo-team-b') for method,suffix in [('GET',''),('POST','/remove')]]
+              for method,route,status in routes:
+                  c=http.client.HTTPSConnection(worker+'.mattlockmon.workers.dev',timeout=12)
+                  try:
+                      c.request(method,route,body='{}' if method=='POST' else None,headers={'Content-Type':'application/json'})
+                      r=c.getresponse()
+                      data=json.loads(r.read())
+                      check(r.status==status,'DEV smoke check failed: '+route)
+                      if status==200:
+                          check(data.get('service')=='Tahoma Hoops development API' and data.get('database')=='connected' and data.get('tables')==8,'Foundation health failed')
+                      else:
+                          check(data.get('error')=='Authentication required','Anonymous check failed')
+                  finally:
+                      c.close()
+          def switch(vid):
+              api('POST', deployments, {'strategy':'percentage','versions':[{'version_id':vid,'percentage':100}]})
+          smoke()
+          report('Removal schema and zero active rehearsal memberships/enrollments verified separately via DEV D1 dashboard; workflow does not query or mutate D1.')
+          check(active()==old,'Active version changed')
+          try:
+              switch(target)
+              for _ in range(3):
+                  time.sleep(3)
+                  smoke(True)
+              check(active()==target,'Deployment not active')
+          except Exception:
+              if active()==target:
+                  switch(old)
+                  check(active()==old,'Rollback verification failed')
+                  smoke()
+                  report('Previous DEV Worker restored; additive empty schema retained.')
+              raise
+          report('Activated DEV membership candidate: '+target)
+          report('Health and anonymous invitation/membership rejection passed. Signed-in membership rehearsal pending.')
+          report('No production changes, no real data accessed, no invitations issued or memberships removed by this workflow.')
+          PY
