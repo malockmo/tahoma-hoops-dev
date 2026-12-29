@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://www.gstatic.com; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://tahoma-hoops-api-dev.mattlockmon.workers.dev https://www.gstatic.com; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Tahoma Hoops DEV · Team access</title>
+<style>
+:root{color-scheme:dark;--bg:#101827;--panel:#172535;--border:#35465b;--ink:#eef3fa;--muted:#a7b6c9;--gold:#ffce58;--green:#8de6bb}*{box-sizing:border-box}body{font:16px system-ui;margin:0 auto;padding:16px 16px 40px;max-width:680px;background:var(--bg);color:var(--ink)}header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:4px 0 20px}h1{font-size:24px;color:var(--gold);margin:0}h2{font-size:20px;margin:0 0 12px}h3{font-size:17px;margin:0 0 8px}p{line-height:1.45;margin:8px 0;color:var(--muted)}section,article{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:16px;margin:12px 0}article{background:var(--bg)}label{display:block;color:var(--muted);margin:12px 0 4px}input,select,button{font:inherit;width:100%;padding:12px;border-radius:9px;border:1px solid var(--border);background:var(--bg);color:var(--ink);min-height:44px}button{background:#25384b;cursor:pointer;font-weight:650;margin:8px 0 0}button.primary{background:var(--gold);color:#101827;border:0}button.danger{background:#492a34;color:#ffbdc4}button:disabled{opacity:.5;cursor:default}fieldset{border:0;margin:0;padding:0;min-width:0}a{color:var(--gold)}[hidden]{display:none!important}.tag{color:var(--gold);font-weight:700;font-size:12px;letter-spacing:.06em}.member{border-top:1px solid var(--border);padding:12px 0}.flex{display:flex;align-items:center;justify-content:space-between;gap:10px}.flex button{width:auto;flex-shrink:0}output{overflow-wrap:anywhere;display:block;font-family:monospace}.success{color:var(--green)}#status{min-height:24px;overflow-wrap:anywhere}small{color:var(--muted)}:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+</style>
+<header><h1>TAHOMA HOOPS</h1><span class="tag">DEV</span></header>
+<h2>Team access</h2><p>Fictional demo teams only. Signing in here does not upload or share your season stats.</p>
+<p id="status" role="status" aria-live="polite">Sign in with a verified DEV test account.</p>
+<section id="login"><h2>Sign in</h2><form id="signin" autocomplete="off"><label for="email">DEV test email</label><input id="email" type="email" required autocomplete="off"><label for="password">Password</label><input id="password" type="password" required autocomplete="off"><button class="primary">Sign in</button></form><small>Your session stays in this tab; no real team accounts or player information.</small></section>
+<fieldset id="session" hidden>
+<section><div class="flex"><h2>My account</h2><span class="success">Verified DEV</span></div><p>Give your test ID privately to the demo team administrator to receive an invitation.</p><output id="uid"></output><button id="copyId">Copy test ID</button><button id="refresh">Refresh access</button><button id="signout">Sign out</button></section>
+<section><h2>My teams</h2><div id="teams"></div></section>
+<section><h2>Join a demo team</h2><form id="accept"><label for="joinTeam">Demo team</label><select id="joinTeam"><option value="demo-team-a">Demo Hawks</option><option value="demo-team-b">Demo Bears</option></select><label for="joinCode">Invitation code</label><input id="joinCode" type="password" required minlength="64" maxlength="64" autocomplete="off"><button class="primary">Accept invitation</button></form><small>Only explicitly enrolled fictional adult accounts can join.</small></section>
+<section id="manage" hidden><h2>Manage team</h2><label for="adminTeam">Team</label><select id="adminTeam"></select><div id="members"></div><h3>Invite a member</h3><form id="issue"><label for="recipient">Recipient’s DEV test ID</label><input id="recipient" required maxlength="128" autocomplete="off"><label for="role">Role</label><select id="role"><option value="parent">Parent</option><option value="scorekeeper">Scorekeeper</option></select><button class="primary">Create invitation</button></form><div id="issued" hidden><p class="success">Invitation created. Copy it privately to the intended tester. It expires in 24 hours and can only be used once.</p><button id="copyCode">Copy invitation code</button><button id="revokeIssued">Revoke this invitation</button><button id="clearCode">Clear invitation code</button></div><h3 style="margin-top:18px">Revoke a pending invitation</h3><form id="revoke"><label for="revokeCode">Invitation code</label><input id="revokeCode" type="password" required minlength="64" maxlength="64" autocomplete="off"><button>Revoke code</button></form><small>Removing access is recorded. Reinstatement is not available in this demo.</small></section>
+</fieldset>
+<script type="module">
+const $=id=>document.getElementById(id), api='https://tahoma-hoops-api-dev.mattlockmon.workers.dev';
+const names={'demo-team-a':'Demo Hawks','demo-team-b':'Demo Bears'}, hasTeam=t=>Object.hasOwn(names,t), validUid=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v),validCode=v=>/^[0-9a-f]{64}$/.test(v);
+let user=null,auth=null,sdk=null,admins=[],issued=null,busy=false;
+const status=t=>$('status').textContent=t;
+const node=(tag,t)=>{const n=document.createElement(tag);n.textContent=t;return n};
+const roleName=r=>({admin:'Administrator',parent:'Parent',scorekeeper:'Scorekeeper'})[r]||'Unknown';
+function clearCode(){issued=null;$('issued').hidden=true}
+function clearUI(){clearCode();admins=[];$('manage').hidden=true;$('members').replaceChildren();$('teams').replaceChildren();$('uid').textContent='';for(const id of ['recipient','joinCode','revokeCode','password','email'])$(id).value=''}
+async function init(){
+ if(location.origin!=='https://malockmo.github.io'||location.pathname!=='/tahoma-hoops-dev/team-access-preview.html')throw Error('Wrong DEV site.');
+ if(auth)return;
+ const res=await fetch('./cloud-sync-preview.html',{cache:'no-store',redirect:'error'});if(!res.ok)throw Error('DEV configuration unavailable.');
+ const match=(await res.text()).match(/const previewConfig=\{apiKey:"(AIza[A-Za-z0-9_-]{30,45})",authDomain:"tahoma-hoops-dev.firebaseapp.com",projectId:"tahoma-hoops-dev"/);
+ if(!match)throw Error('DEV configuration unavailable.');
+ const [app,f]=await Promise.all([import('https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js'),import('https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js')]);sdk=f;
+ auth=f.initializeAuth(app.initializeApp({apiKey:match[1],authDomain:'tahoma-hoops-dev.firebaseapp.com',projectId:'tahoma-hoops-dev'},'team-access-preview'),{persistence:f.inMemoryPersistence});
+}
+async function call(path,body,expected=200){
+ const u=user;if(!u)throw Error('Sign in first.');
+ const token=await u.getIdToken();if(u!==user)throw Error('Account changed.');
+ const res=await fetch(api+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
+ if(u!==user)throw Error('Account changed.');
+ if(res.status!==expected||res.headers.get('Cache-Control')!=='no-store')throw Error(res.status===403?'Not approved or verified for this DEV action.':res.status===404?'Not available for this account or team.':res.status===401?'Sign in again.':'Request unavailable. Try refreshing access.');
+ return res.json();
+}
+function scope(d){if(d.scope!=='fictional-dev'||d.teamDataAccess!==false)throw Error('Unexpected response. Access stopped.');return d}
+function selected(){const t=$('adminTeam').value;if(!admins.includes(t))throw Error('Administrator access required.');return t}
+async function loadMembers(){
+ const t=selected();$('members').replaceChildren();
+ const d=scope(await call('/dev/team-memberships/'+t));if(d.teamId!==t||d.membershipManagement!==true||!Array.isArray(d.members))throw Error('Membership unavailable.');
+ if(!d.members.length)$('members').append(node('p','No enrolled members.'));
+ for(const m of d.members){if(!validUid(m.uid)||!['parent','scorekeeper'].includes(m.role)||typeof m.active!=='boolean')throw Error('Unexpected member record.');
+ const row=node('div','');row.className='member';const head=node('div','');head.className='flex';head.append(node('strong',roleName(m.role)+' · '+(m.active?'Active':'Removed')));
+ if(m.active){const btn=node('button','Remove');btn.type='button';btn.className='danger';btn.onclick=()=>run(async()=>{if(!confirm('Remove this fictional '+roleName(m.role).toLowerCase()+' from '+names[t]+'?'))return;const d=scope(await call('/dev/team-memberships/'+t+'/remove',{memberUid:m.uid}));if(d.removed!==true)throw Error('Removal not confirmed.');await refresh();status('Member removed. Access withdrawn.');});head.append(btn)}
+ row.append(head,node('small','Test ID ending '+m.uid.slice(-8)));$('members').append(row)}
+}
+async function refresh(){
+ clearCode();admins=[];$('manage').hidden=true;$('members').replaceChildren();$('teams').replaceChildren();
+ await user.reload();await user.getIdToken(true);const me=await call('/me');if(!user.emailVerified||me.authenticated!==true||me.emailVerified!==true)throw Error('Verified DEV account required.');
+ const d=scope(await call('/dev/team-access'));if(!Array.isArray(d.teams))throw Error('Team access unavailable.');
+ for(const t of d.teams){if(!hasTeam(t.id)||t.name!==names[t.id]||!['admin','parent','scorekeeper'].includes(t.role))throw Error('Unexpected team record.');
+ const card=node('article','');card.append(node('h3',names[t.id]),node('p',roleName(t.role)));$('teams').append(card);if(t.role==='admin')admins.push(t.id)}
+ if(!d.teams.length)$('teams').append(node('p','No active demo teams. Ask the demo administrator for an invitation.'));
+ $('uid').textContent=user.uid;$('session').hidden=false;$('login').hidden=true;
+ if(admins.length){$('adminTeam').replaceChildren(...admins.map(t=>{const o=node('option',names[t]);o.value=t;return o}));await loadMembers();$('manage').hidden=false}
+ status('Access refreshed. Real stats sharing is not enabled.');
+}
+async function run(fn){if(busy)return;busy=true;$('session').disabled=true;$('signin').querySelector('button').disabled=true;try{await fn()}catch(e){clearCode();$('manage').hidden=true;$('members').replaceChildren();$('teams').replaceChildren();status(e.message?.startsWith('auth/')?'Sign-in failed. Check your DEV credentials.':e.message&&/^(Sign in|Wrong DEV|DEV configuration|Verified DEV|Not approved|Not available|Request unavailable|Unexpected|Membership unavailable|Team access unavailable|Administrator access|required|Account changed|Removal not confirmed|Invalid|Invitation not confirmed|Copy unavailable)/.test(e.message)?e.message:'Action unavailable. Refresh access or sign in again.')}finally{busy=false;$('session').disabled=false;$('signin').querySelector('button').disabled=false}}
+$('signin').onsubmit=e=>{e.preventDefault();run(async()=>{const email=$('email').value,password=$('password').value;clearUI();await init();try{user=(await sdk.signInWithEmailAndPassword(auth,email,password)).user;await refresh()}catch(err){if(auth)await sdk.signOut(auth);user=null;clearUI();$('session').hidden=true;$('login').hidden=false;throw err}})};
+$('signout').onclick=()=>run(async()=>{clearUI();user=null;$('session').hidden=true;$('login').hidden=false;await sdk.signOut(auth);status('Signed out.');});
+$('refresh').onclick=()=>run(refresh);$('adminTeam').onchange=()=>run(async()=>{clearCode();await loadMembers()});
+async function copy(v){try{await navigator.clipboard.writeText(v);status('Copied. Share only with the intended fictional tester.')}catch{throw Error('Copy unavailable. Try again.')}}
+$('copyId').onclick=()=>run(()=>copy(user.uid));$('copyCode').onclick=()=>run(()=>{if(issued)return copy(issued.code)});
+$('clearCode').onclick=clearCode;
+$('accept').onsubmit=e=>{e.preventDefault();run(async()=>{const t=$('joinTeam').value,c=$('joinCode').value.trim();$('joinCode').value='';if(!hasTeam(t)||!validCode(c))throw Error('Invalid invitation code.');const d=scope(await call('/dev/team-invitations/'+t+'/accept',{code:c}));if(d.accepted!==true)throw Error('Invitation not confirmed.');await refresh();status('Invitation accepted. Your team access is updated.');})};
+$('issue').onsubmit=e=>{e.preventDefault();run(async()=>{clearCode();const t=selected(),uid=$('recipient').value.trim(),role=$('role').value;$('recipient').value='';if(!validUid(uid)||uid===user.uid||!['parent','scorekeeper'].includes(role))throw Error('Invalid recipient or role.');const d=scope(await call('/dev/team-invitations/'+t+'/issue',{recipientUid:uid,role},201));if(!validCode(d.code))throw Error('Invitation not confirmed.');issued={team:t,code:d.code};$('issued').hidden=false;status('Invitation created.');})};
+async function revoke(t,code){if(!validCode(code))throw Error('Invalid invitation code.');const d=scope(await call('/dev/team-invitations/'+t+'/revoke',{code}));if(d.revoked!==true)throw Error('Invitation not confirmed.');clearCode();status('Pending invitation revoked.')}
+$('revokeIssued').onclick=()=>run(async()=>{if(issued)await revoke(issued.team,issued.code)});
+$('revoke').onsubmit=e=>{e.preventDefault();run(async()=>{const code=$('revokeCode').value.trim();$('revokeCode').value='';await revoke(selected(),code)})};
+window.addEventListener('pagehide',()=>{clearUI();user=null;$('session').hidden=true;$('login').hidden=false;status('Session cleared. Sign in again.')});
+window.addEventListener('pageshow',event=>{if(event.persisted)location.reload()});
+</script>
+</html>
