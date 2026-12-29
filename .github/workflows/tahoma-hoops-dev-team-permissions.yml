@@ -1,0 +1,180 @@
+name: Tahoma Hoops - DEV 12C.3 team permissions
+on:
+  workflow_dispatch:
+    inputs:
+      expected_active_version:
+        description: Leave blank for staging. For deployment enter the active version from the staging summary.
+        type: string
+        required: false
+      version_to_deploy:
+        description: Leave blank to stage only. Enter a reviewed staged version ID to deploy.
+        type: string
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: tahoma-hoops-dev-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && github.repository == 'malockmo/tahoma-hoops-dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Regression and syntax checks
+        run: |
+          bash automation/run-regression.sh
+          echo "Baseline regression passed; candidate checked in next step"
+      - name: Stage or deploy DEV team permissions Worker
+        env:
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          EXPECTED_ACTIVE: ${{ inputs.expected_active_version }}
+          TARGET: ${{ inputs.version_to_deploy }}
+        run: |
+          python3 - <<'PY'
+          import os, re, json, hashlib, base64, http.client, time, gzip, subprocess, tempfile
+          from pathlib import Path
+          def check(ok, message):
+              if not ok:
+                  raise RuntimeError(message)
+          def report(message):
+              print(message)
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+                  f.write(message + '\n\n')
+          account, token = os.environ['CF_ACCOUNT'], os.environ['CF_TOKEN']
+          check(re.fullmatch('[a-fA-F0-9]{32}', account) and token, 'Invalid secrets')
+          worker = 'tahoma-hoops-api-dev'
+          versions = '/workers/workers/' + worker + '/versions'
+          deployments = '/workers/scripts/' + worker + '/deployments'
+          expected = '87bc487a83717bf99df5e66fdd1367f79ea1d3475f602d75f610f224694f6990'
+          candidate_hash = '3871d42bccafbd219fb8ab9f12017853372c6a3250dc642e13a0c0d0e5966390'
+          db = 'c83f2e1e-25e8-4604-963b-c69ab1c91c92'
+          def api(method, path, body=None):
+              c = http.client.HTTPSConnection('api.cloudflare.com', timeout=25)
+              try:
+                  c.request(method, '/client/v4/accounts/' + account + path,
+                      body=json.dumps(body) if body is not None else None,
+                      headers={'Authorization':'Bearer '+token, 'Content-Type':'application/json'})
+                  r = c.getresponse()
+                  data = json.loads(r.read())
+                  check(r.status in (200,201) and data.get('success') is True,
+                        method + ' rejected: HTTP ' + str(r.status))
+                  return data['result']
+              finally:
+                  c.close()
+          def active():
+              a = api('GET', deployments)['deployments'][0]['versions']
+              check(len(a)==1 and a[0]['percentage']==100, 'Unexpected traffic split')
+              return a[0]['version_id']
+          def digest(raw):
+              return hashlib.sha256(raw.replace(b'\r\n', b'\n').strip()).hexdigest()
+          def verify(vid, source_hash):
+              check(re.fullmatch('[a-fA-F0-9-]{36}', vid), 'Invalid version ID')
+              v = api('GET', versions+'/'+vid+'?include=modules')
+              b = v.get('bindings', [])
+              bindings = {entry['name']:entry for entry in b}
+              d = bindings.get('DB', {})
+              secret = bindings.get('FIREBASE_API_KEY', {})
+              check(v['id']==vid and len(b)==2 and d.get('type')=='d1'
+                    and (d.get('database_id') or d.get('id'))==db
+                    and secret.get('type')=='secret_text',
+                    'Expected DEV database and FIREBASE_API_KEY secret; no changes made')
+              check(v.get('compatibility_date')=='2026-12-20'
+                    and not v.get('compatibility_flags'), 'Unexpected runtime')
+              m = v.get('modules') or []
+              check(len(m)==1 and digest(base64.b64decode(m[0]['content_base64'],validate=True))==source_hash,
+                    'Unexpected Worker source')
+              return v
+          raw = gzip.decompress(base64.b64decode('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',validate=True))
+          check(digest(raw)==candidate_hash, 'Unexpected candidate source')
+          with tempfile.TemporaryDirectory() as tmp:
+              path = Path(tmp)/'worker.mjs'
+              path.write_bytes(raw)
+              subprocess.run(['node','--check',str(path)],check=True,env={'PATH':os.environ['PATH']})
+              folder = Path(tmp)/'phase12c3'
+              folder.mkdir()
+              (folder/'tahoma-hoops-dev-team-worker.mjs').write_bytes(raw)
+              (folder/'test.mjs').write_bytes(gzip.decompress(base64.b64decode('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',validate=True)))
+              (Path(tmp)/'001-foundation.sql').write_bytes(gzip.decompress(base64.b64decode('H4sIAAAAAAACA71VwW6bQBC9+yv2BkgcnGPUphIh6xTFxileq8kJbdhRg4tZtKxd+e+7LLBgG4tYUXtk5vFm5r1h8CPsEYyIdz/HKJihcEkQfglWZIVokvBdLktkTxDapQwR/ELQcxQsvOgVPeFXDQ7X87mrAIkAKoHFVNa4Noce8Mxbzwny11GEQxKTYIFXxFs8T5wvE/9yeQl0W9ceK53TLRwX/ScNbWH7BqJ8T4u6rarBuO3NsEd4hhWtj5sJ7JQ5bl/AIWQrtb1r0IJnJyMh/zv2n2ydCEJkWwUVkEvLtcqEC/gNUIBQT5Rt09xyNAtNZLqv4AQ/4uhcgZuG1OCQPXVv6nd7YtvNpG7V3YhIJdCS5x/z7ToBh10uJRWyjHmuU1UEcnb0vA6DH2tsZqhonIF4U6UWpGMNVnVXy8gQ90Id7utdmx9TqMjoQa3Rf1PofM4PWRgLXkoQlzddq19Dh1L1mIOpjRofDudrWWvfZO8x+YlxiKbICx/Q7e3ZUprarinV97VL14Q6N1tGOHgMj5baAJ2+sM0en67HEEFXvk/Q2HyF7r+UfZ9YixE/eFHwXB2M80xVN2bqVg7wJe/AdhnE7fUaWKhO6GMDTL7H8XkTxj4uJTnPaRYLUFeR1XLyP7ny57oDnGSpEmtQSQH7tEyrQzB2Vw3yG5pq1oIeMk7Z4GXfVALsaZYyu4E5evV1XB4KMOE7i79tIJGW5mSQgfrPXe5m2hTogL0zvyvYlX/J0+/QqOsazbRLfwHmfIt4WggAAA==',validate=True)))
+              subprocess.run(['node',str(folder/'test.mjs')],check=True,env={'PATH':os.environ['PATH']})
+          report('Candidate authorization checks: passed (fictional fixtures; no live database writes)')
+          report('Candidate source syntax and checksum: passed')
+          old = active()
+          current = verify(old, expected)
+          report('Active DEV secured sync source, database and secret binding: verified')
+          report('Current active version: '+old)
+          target = os.environ.get('TARGET','').strip()
+          if not target:
+              module = current['modules'][0]
+              payload = {'main_module':module['name'],
+                         'modules':[{'name':module['name'],'content_type':'application/javascript+module',
+                                     'content_base64':base64.b64encode(raw).decode()}],
+                         'compatibility_date':'2026-12-20','compatibility_flags':[],
+                         'bindings':[{'name':name,'type':'inherit','version_id':old} for name in ('DB','FIREBASE_API_KEY')]}
+              for key in ('cache_options','limits','placement'):
+                  if current.get(key):
+                      payload[key] = current[key]
+              staged = api('POST', versions+'?deploy=false', payload)['id']
+              candidate = verify(staged, candidate_hash)
+              for key in ('cache_options','limits','placement'):
+                  check(candidate.get(key)==current.get(key), 'Version config differs: '+key)
+              check(active()==old, 'Active deployment changed unexpectedly')
+              report('Staged version: '+staged)
+              report('Candidate retains DEV database and secret; source contains no embedded API key.')
+              report('No traffic switched. No database mutations requested.')
+          else:
+              check(target != old, 'Version already active')
+              check(os.environ.get('EXPECTED_ACTIVE','').strip()==old, 'Active version changed or not supplied; stage again')
+              candidate = verify(target, candidate_hash)
+              for key in ('cache_options','limits','placement'):
+                  check(candidate.get(key)==current.get(key), 'Version config differs: '+key)
+              check(active()==old, 'Active version changed; retry after review')
+              def switch(vid):
+                  api('POST', deployments, {'strategy':'percentage',
+                      'versions':[{'version_id':vid,'percentage':100}]})
+              def smoke():
+                  c = http.client.HTTPSConnection(worker+'.mattlockmon.workers.dev',timeout=10)
+                  try:
+                      c.request('GET','/health')
+                      r = c.getresponse()
+                      d = json.loads(r.read())
+                      check(r.status==200 and d.get('service')=='Tahoma Hoops development API'
+                            and d.get('database')=='connected' and d.get('tables')==8, 'DEV health check failed')
+                  finally:
+                      c.close()
+              def anonymous(include_team=False):
+                  for route in ('/me','/test-record') + (('/dev/team-access', '/dev/team-access/demo-team-a') if include_team else ()):
+                      c = http.client.HTTPSConnection(worker+'.mattlockmon.workers.dev',timeout=10)
+                      try:
+                          c.request('GET',route)
+                          r = c.getresponse()
+                          check(r.status==401 and json.loads(r.read()).get('error')=='Authentication required',
+                                'Anonymous access check failed')
+                      finally:
+                          c.close()
+              smoke()
+              anonymous()
+              try:
+                  switch(target)
+                  for _ in range(3):
+                      time.sleep(3)
+                      smoke()
+                      anonymous(True)
+                  check(active()==target, 'Deployment not active')
+              except Exception:
+                  if active()==target:
+                      switch(old)
+                      check(active()==old, 'Rollback verification failed')
+                      smoke()
+                      report('Previous DEV version restored')
+                  raise
+              report('DEV deployment, health and anonymous access checks passed: '+target)
+              report('Signed-in role test pending. No team data writes or membership changes requested.')
+          PY
