@@ -1,0 +1,179 @@
+name: Tahoma Hoops - DEV 12C.3B invitation rehearsal (install and activate empty schema)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tahoma-hoops-dev-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && github.repository == 'malockmo/tahoma-hoops-dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Regression and syntax checks
+        run: |
+          bash automation/run-regression.sh
+          echo "Baseline regression passed; candidate checked in next step"
+      - name: Verify, install empty DEV schema, activate reviewed candidate
+        env:
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os, re, json, hashlib, base64, http.client, time, gzip, subprocess, tempfile
+          from pathlib import Path
+          def check(ok, message):
+              if not ok:
+                  raise RuntimeError(message)
+          def report(message):
+              print(message)
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+                  f.write(message + '\n\n')
+          account, token = os.environ['CF_ACCOUNT'], os.environ['CF_TOKEN']
+          check(re.fullmatch('[a-fA-F0-9]{32}', account) and token, 'Invalid secrets')
+          worker = 'tahoma-hoops-api-dev'
+          versions = '/workers/workers/' + worker + '/versions'
+          deployments = '/workers/scripts/' + worker + '/deployments'
+          expected = '3871d42bccafbd219fb8ab9f12017853372c6a3250dc642e13a0c0d0e5966390'
+          candidate_hash = '1f0bb1910ec97bf29905fa705f6d418955d47e8ffda21d3fe1ccd558bacfacae'
+          db = 'c83f2e1e-25e8-4604-963b-c69ab1c91c92'
+          def api(method, path, body=None):
+              c = http.client.HTTPSConnection('api.cloudflare.com', timeout=25)
+              try:
+                  c.request(method, '/client/v4/accounts/' + account + path,
+                      body=json.dumps(body) if body is not None else None,
+                      headers={'Authorization':'Bearer '+token, 'Content-Type':'application/json'})
+                  r = c.getresponse()
+                  data = json.loads(r.read())
+                  check(r.status in (200,201) and data.get('success') is True,
+                        method + ' rejected: HTTP ' + str(r.status))
+                  return data['result']
+              finally:
+                  c.close()
+          def active():
+              a = api('GET', deployments)['deployments'][0]['versions']
+              check(len(a)==1 and a[0]['percentage']==100, 'Unexpected traffic split')
+              return a[0]['version_id']
+          def digest(raw):
+              return hashlib.sha256(raw.replace(b'\r\n', b'\n').strip()).hexdigest()
+          def verify(vid, source_hash):
+              check(re.fullmatch('[a-fA-F0-9-]{36}', vid), 'Invalid version ID')
+              v = api('GET', versions+'/'+vid+'?include=modules')
+              b = v.get('bindings', [])
+              bindings = {entry['name']:entry for entry in b}
+              d = bindings.get('DB', {})
+              secret = bindings.get('FIREBASE_API_KEY', {})
+              check(v['id']==vid and len(b)==2 and d.get('type')=='d1'
+                    and (d.get('database_id') or d.get('id'))==db
+                    and secret.get('type')=='secret_text',
+                    'Expected DEV database and FIREBASE_API_KEY secret; no changes made')
+              check(v.get('compatibility_date')=='2026-12-20'
+                    and not v.get('compatibility_flags'), 'Unexpected runtime')
+              m = v.get('modules') or []
+              check(len(m)==1 and digest(base64.b64decode(m[0]['content_base64'],validate=True))==source_hash,
+                    'Unexpected Worker source')
+              return v
+          raw = gzip.decompress(base64.b64decode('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',validate=True))
+          check(digest(raw)==candidate_hash, 'Unexpected candidate source')
+          with tempfile.TemporaryDirectory() as tmp:
+              path = Path(tmp)/'worker.mjs'
+              path.write_bytes(raw)
+              subprocess.run(['node','--check',str(path)],check=True,env={'PATH':os.environ['PATH']})
+              folder = Path(tmp)/'phase12c3'
+              folder.mkdir()
+              (folder/'tahoma-hoops-dev-team-worker.mjs').write_bytes(raw)
+              (folder/'test.mjs').write_bytes(gzip.decompress(base64.b64decode('H4sIAAAAAAACA7VYe2/jNhL/P59CLXCghMiys83dFQrUnHftdtPuJkHi3d7B8Bm0RNvcSKIjUnnU9ne/GZKyJT+CA663WMQUOZz3/DgkzxaiUA6VksHPtBCZQ3KRsNDMtKUqeKzIxQk3hMseVXRCJbt/zeN1fYN8TLliNcqC0eRnnu5TTuWW6lkUD6ywq0Fb0bnIaGsuxEK2EvbUUoxmLUMUZN9wYyxyqZxkEuXs2alr45IwY5koXkPiXZwkk4C9MJi8vev+8rnrTEXB+CwfP7BXGd1cX5DTun4uMvty98klQdDudM5aU1HmCVVc5AEYRnyjbpAxRYOySD2flGr6I/FAEnB2jVJDnvg5zdjIEVNnOCQJqGMsoMQnPfhyPtLnB0lGfn1xUi2+Z7Qwi7nIW1P+osqCweL1zcDpOr3+55udnXG1s/+iCkpGIw8cEywKtqAFc8nV9X3/buBcXQ9uHKSXrlXQc752P33p3zvupX/pES8oynyzVrm4hASQ0ZDQJOO5tgC55koPZQz+1COzPNku47DMn1jBp5wl8CFKJXnCChgW7Ek86MmMv+jfhEs6SfUQjK5sHtXdWvIEHar18Y7ZR+MYQqakC9Q18yrjcLYRKvSHD7N+IVLm01jxJxu3E2c3clsP6BHxz5ph2PGNGR6k2rpNjx4YW6BfzvYTYuvWwzJ3HP6GzEYsjhuwDY2l6ezTVEE7Im1SIzkuqBbxOlEz5Wu5cIxXfJTsZHQ0TQAhJpBGc76QLnIZQwbsZEGjOPxagRxKGYM0lajv66IgslLkNB0XDGKdSFc856wYI4M45eA/lL2gr6mgyY5M73sjsZFVBX+iioHtEjz/6/3NdYDgnM/49NVdShYXTIWAdldfu4O+c9+/Hlxd9z+RtbcpaOupAYQ5j1ytx5zmMxYt1170E5kDHgLKktP35XQKA8Rkd1cOLZOQ7KI0wKOUIZkrtZBhuw26gBiFYoKZELOUBbHI2vu7ZDkJUQ32sgjPzzrvzs/Pf+x0/CAIjGKge6DEvZbuEsT5v50D+BLvlAQSwJzqwFfmaYFSHwuf6cLVcBFkOIp+GtZtd0vPL0fol1kqJjQdzLkMpkzF84hKPAxAhi8WCP4SHLM8scdjwB5Lmm6OCjwGgrmQClHTJ4BwueLqVQmRPnBlLacL4A3W45H0BhsJyB/Pb2kBIB3MmHIJnFMEThmrd0t/AosNIkbGXE2sgwSpIplr1Q4mInn1Ap5og3Ejn7rfIQhCYMoid+6YXAAdC75BjrpLVhSiCJcZk5LOWAglA/l41RvD/8HNb/1rsl77S6nA4TI873TWyPEwJ+32cLhMRUzTq8TEN6M8/WpBCGe+i6IGLFWQgGsRrG0gYj1CUeuLk5Qp57GEDUxGnSrivbNoWZUenNLe0jo4oxBLnPHb/77vf+p/GDht7l3Y1UQweS3U5y1RvbRWu2W7WqT0FeZWECNYGBcQcVYgP6vP6emFdcVywvPEhfSlxUx6y2qWpmloEguyyYVpWaZKhjXcQOUDINvsXXv+lBdSbfftUmPcN9T4r3IKy5+iZe992Dvzf76667/v3vfH3dur8W/9f4WNdLJejecsftBO1bKcaZnHmENOjAqVGqPUPCJtKNm2AfE4hjwhWCISsWNZpWUR0WfKq6bOlJTO8ztIefCtu4EIq0egwewUBfiQfGoukhC5Bma8WpFf+gPiG2SS4RIMRo0ul90S1gv+h+7QQoKNE3SR5NTVu3VprFbNmofc99YhqIv4YuiAw4znl8sb/RvW5nYIrQKrFcyuYQF8bGuqCExVQNa+65xX1TWspv28TNPRbukXFUNT6h8oxKD1QeQKDhYs+ly0pIL2YB80dnZ2dSSqra1umornlrEG+VTezihU40MmghlX83IScFHDEkQKG7fC1PDhStk5CTTA+O3d82b1j5Wt/NXmuFvVsq5dQ46tl5AZeGltU1gDw2sFxjYDfUuLAUFUtn2c9JORVb+RsIbuouE9WfEAolPimMTzLkwFbMs4udgUUyGEOpT6NMKVU1yptTaT/dnJ5nh67EQWMKDStL7GTBdTxMeN/nnnzNtZbMCkJfphj2jbUh3ls+lhKwp/qcskbFTJluzASb8oBCCyt/7feeOBf/ancMJWLLSdn2VYj7j1uP/Y2XRBIJvFiiURwNaGUTisuschwXthiy7A2ieWmChayNZdskayljkUWnFKeYbdfDnJuDKfsMmsbuc1k6SgU2Uabc6eW3pJSjytsbsrJymX85aYTnnMaVoTmdEczuSWOXe237VOFi5+PhizaRbBmqpD/zPNMVKqKwwIadxh/t+OG42wD6jd4LDSh7oV141XyjL4lSN9ibuZfIMgBzCB4XermHvbsyqJGpmHzKj/rtPZgYwk0BLwzxYWweK+Xa2LbuixB91JgMbgg4VBbX9KU8n2xG3D+lnHGZlVpJXukClqX31dMvsWILEWLYOU5TNAxrOjFMPOCHpGv3Fh04bsyppAbZ5jZ7Z/TR8eehEYQW+2z8Moux8Gzfsg64NPCfV3g00PuA2Se9xTnjHbH46O63HM9uqw0hfeZjSqS/BeRLZKaQobFryjKLijKPS90gk38vzh4RcGcuSpAB9/dsDPPagUtZbrvK6Y7mTE4Z2Txk4jdQ/BtzdWekousZ/fgPX5Xrh3qJFxZHFYE79pT20vKuYvN20i+WfrDliR6mDwYeILMGpd9ao52LZe73uhlnNVypX5Qw6tDDDR80UZQ2sGX+MxAJ0S47HJwNrbRfOJohbEtr1K7MzWkbyx8pd3f4eMfuOEhFaDnELSmGLc6m7aZ6P/7c09tNDk9ov+2x18+IiPhnArGvRh8LHf7R2XgSXw16ozf+O0Rrof/KXpnbcPAeyFZgu4/fP8iaYce4fGawn5ctvD3rFmP/SRA8e8rEQd5/eP/bu+Y59pokune93TV99L+yBz7AnuraS0Rf02SNQ2HMSKxpuPtUKvav3xPSCqP9paQ0Dzhsb2kedtt/4Xyjabpj1dMSUgy4NUzFxIgPv7kPim5YXwDwa3Dq1fpux98MLBynAk2qjnfQcBN7ZjZO9wYGu/5UJAshUMT109UbX8Ik9fHWwMgOMfrBDO7+bB/7ngcPcLMFT/Ae6FbpCDGAAA',validate=True)))
+              (Path(tmp)/'001-foundation.sql').write_bytes(gzip.decompress(base64.b64decode('H4sIAAAAAAACA71VwW6bQBC9+yv2BkgcnGPUphIh6xTFxileq8kJbdhRg4tZtKxd+e+7LLBgG4tYUXtk5vFm5r1h8CPsEYyIdz/HKJihcEkQfglWZIVokvBdLktkTxDapQwR/ELQcxQsvOgVPeFXDQ7X87mrAIkAKoHFVNa4Noce8Mxbzwny11GEQxKTYIFXxFs8T5wvE/9yeQl0W9ceK53TLRwX/ScNbWH7BqJ8T4u6rarBuO3NsEd4hhWtj5sJ7JQ5bl/AIWQrtb1r0IJnJyMh/zv2n2ydCEJkWwUVkEvLtcqEC/gNUIBQT5Rt09xyNAtNZLqv4AQ/4uhcgZuG1OCQPXVv6nd7YtvNpG7V3YhIJdCS5x/z7ToBh10uJRWyjHmuU1UEcnb0vA6DH2tsZqhonIF4U6UWpGMNVnVXy8gQ90Id7utdmx9TqMjoQa3Rf1PofM4PWRgLXkoQlzddq19Dh1L1mIOpjRofDudrWWvfZO8x+YlxiKbICx/Q7e3ZUprarinV97VL14Q6N1tGOHgMj5baAJ2+sM0en67HEEFXvk/Q2HyF7r+UfZ9YixE/eFHwXB2M80xVN2bqVg7wJe/AdhnE7fUaWKhO6GMDTL7H8XkTxj4uJTnPaRYLUFeR1XLyP7ny57oDnGSpEmtQSQH7tEyrQzB2Vw3yG5pq1oIeMk7Z4GXfVALsaZYyu4E5evV1XB4KMOE7i79tIJGW5mSQgfrPXe5m2hTogL0zvyvYlX/J0+/QqOsazbRLfwHmfIt4WggAAA==',validate=True)))
+              subprocess.run(['node',str(folder/'test.mjs')],check=True,env={'PATH':os.environ['PATH']})
+              invite = Path(tmp)/'phase12c3b'
+              invite.mkdir()
+              (invite/'tahoma-hoops-dev-enrollment-worker.mjs').write_bytes(raw)
+              (invite/'002-demo-enrollment.sql').write_bytes(gzip.decompress(base64.b64decode('H4sIAAAAAAACA71VTY/aMBC98yvmtokUUCtVvaAesmDYaGmyCmE/TsgkU3A3JFHs0OXf13YSSCCwq1btDXtmXt68N2P6fRiTR0iTeD8AO4qYYDu0IEkhooJCnv7i+hRuaLJGDiKFLE+jIhQsTSDNAd8YFyxZw5puEQRdxcgHvX4fbBnOMKdCJm0LLoBjRuUR4z3QTILsEJCGG/jBNBiNgUZFLECgTGYRJoKJ/aA38okdEAjs2xkBZwKuFwB5dubBHCLcLXXNEpM8jeOtrAGjB1CwCALyHMCD73y3/Re4Jy+60F3MZpZMqAhE4LgBmRL/EITRHRndG404GJ+sz6bZM4fvURFIt0uW7JjsQNOI2Fr1cpFJ9bEYk7XYGGW2+e3rF1NRLNGqPg4VPpkQn7gjMtcJ3GCRWcHUBYryTYTbtK9u+vTGapxWN6ZGzzFkGZN6LYtr3+hS2JAVGoNxXmB+HYCGYVokgh+KJAqepJf0dUBzl2MiPyNp8zDN8RVRjlFFG98yliNfUnHmnLY1DDETGDXiZbO79PXi7Wqv+airyvwmyrzk6PktlPL2I0Oxxe0Kc75h2ZIWcr30YLDj4DXm4qLrZWtykc61ViFerH5iKLqDuFNL0SV4GdGKaycjqXjduvxZDvKy6roem79yr8M1+fpM7MUsAKNI2Btmabgx2svmO1NVcK5sRbDkDvYkUFnunPgBeO7ZQvZuydRxJYkqRRLxOg2q98g6KG41BLa0apZq15Rgj/ZsQeaGS54GdZn6fdwMfWwtm3VQW4cU0LBH3PHHO65NqnpePIxVmTdpjX+XBE93xAVvNh50TbjtjkExOo1VRnXq19ruphitjk1FZuS5k5kzCsrUsaeA7xx3OjyBPNrBD04o1ZRQyhL592Rekr2tcy2vfL2H/8n3DgJt64/79afmV/t45n3jdbpq/fkrdnD+JHTN+H8nYP0mdy5O+0k60/A3u55uq80IAAA=',validate=True)))
+              (invite/'test.mjs').write_bytes(gzip.decompress(base64.b64decode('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',validate=True)))
+              subprocess.run(['node',str(invite/'test.mjs')],check=True,env={'PATH':os.environ['PATH']})
+          report('Prior role matrix and new invitation checks passed (in-memory fictional fixtures only)')
+          report('Candidate source syntax and checksum: passed')
+          old = active()
+          current = verify(old, expected)
+          report('Active DEV read-only team permissions source, database and secret binding: verified')
+          report('Current active version: '+old)
+          old_id = 'a560a7db-21f5-4cdb-9399-ff5292a2d492'
+          target = '5ee11150-8a9c-40c6-936a-6990ec076986'
+          check(old==old_id, 'Unexpected active DEV version; stop for review')
+          candidate = verify(target, candidate_hash)
+          for key in ('cache_options','limits','placement'):
+              check(candidate.get(key)==current.get(key), 'Version config differs: '+key)
+          def query(sql):
+              result = api('POST', '/d1/database/'+db+'/query', {'sql':sql})
+              check(isinstance(result,list) and len(result)==1 and result[0].get('success') is True, 'D1 query failed')
+              return result[0].get('results',[])
+          def normalize(s):
+              return re.sub(r'\s+', ' ', s).strip().rstrip(';')
+          def objects():
+              return {r['name']:r['sql'] for r in query("SELECT name,sql FROM sqlite_master WHERE name IN ("+','.join("'"+name+"'" for name in expected_objects)+")")}
+          def confirm_objects(actual):
+              check(all(normalize(s)==normalize(expected_objects[n]) for n,s in actual.items()), 'Existing enrollment schema differs; stop')
+          def confirm_empty(actual):
+              for name in ('dev_adult_enrollment','dev_team_invites','dev_membership_audit'):
+                  if name in actual:
+                      check(query('SELECT COUNT(*) AS n FROM '+name)==[{'n':0}], 'Enrollment tables not empty; stop')
+          def smoke(invites=False):
+              routes=[('GET','/health',200),('GET','/me',401),('GET','/dev/team-access',401)]
+              if invites:
+                  routes += [('POST','/dev/team-invitations/demo-team-a/'+a,401) for a in ('issue','accept','revoke')]
+              for method,route,status in routes:
+                  c=http.client.HTTPSConnection(worker+'.mattlockmon.workers.dev',timeout=12)
+                  try:
+                      c.request(method,route,body='{}' if method=='POST' else None,headers={'Content-Type':'application/json'})
+                      r=c.getresponse()
+                      data=json.loads(r.read())
+                      check(r.status==status,'DEV smoke check failed: '+route)
+                      if status==200:
+                          check(data.get('service')=='Tahoma Hoops development API' and data.get('database')=='connected' and data.get('tables')==8,'Foundation health failed')
+                      else:
+                          check(data.get('error')=='Authentication required','Anonymous check failed')
+                  finally:
+                      c.close()
+          def switch(vid):
+              api('POST', deployments, {'strategy':'percentage','versions':[{'version_id':vid,'percentage':100}]})
+          expected_objects = {'dev_adult_enrollment': 'CREATE TABLE dev_adult_enrollment (\n  uid TEXT PRIMARY KEY NOT NULL,\n  approved INTEGER NOT NULL CHECK(approved IN (0,1))\n)', 'dev_team_invites': "CREATE TABLE dev_team_invites (\n  digest TEXT PRIMARY KEY NOT NULL CHECK(length(digest)=64),\n  team_id TEXT NOT NULL REFERENCES teams(id) CHECK(team_id IN ('demo-team-a','demo-team-b')),\n  recipient_uid TEXT NOT NULL REFERENCES dev_adult_enrollment(uid),\n  issuer_uid TEXT NOT NULL REFERENCES accounts(uid),\n  role TEXT NOT NULL CHECK(role IN ('parent','scorekeeper')),\n  expires_at INTEGER NOT NULL,\n  accepted_at INTEGER,\n  revoked_at INTEGER,\n  revoked_by TEXT,\n  CHECK(accepted_at IS NULL OR revoked_at IS NULL)\n)", 'dev_membership_audit': "CREATE TABLE dev_membership_audit (\n  id INTEGER PRIMARY KEY,\n  team_id TEXT NOT NULL,\n  actor_uid TEXT NOT NULL,\n  subject_uid TEXT NOT NULL,\n  event TEXT NOT NULL CHECK(event IN ('issued','accepted','invite_revoked')),\n  role TEXT NOT NULL CHECK(role IN ('parent','scorekeeper')),\n  at INTEGER NOT NULL DEFAULT (unixepoch())\n)", 'dev_invite_issued': "CREATE TRIGGER dev_invite_issued AFTER INSERT ON dev_team_invites\nBEGIN\n  INSERT INTO dev_membership_audit(team_id,actor_uid,subject_uid,event,role)\n  VALUES(NEW.team_id,NEW.issuer_uid,NEW.recipient_uid,'issued',NEW.role);\nEND", 'dev_invite_accepted': "CREATE TRIGGER dev_invite_accepted AFTER UPDATE OF accepted_at ON dev_team_invites\nWHEN OLD.accepted_at IS NULL AND NEW.accepted_at IS NOT NULL\nBEGIN\n  INSERT INTO accounts(uid) VALUES(NEW.recipient_uid) ON CONFLICT(uid) DO NOTHING;\n  INSERT INTO memberships(team_id,uid,role,active) VALUES(NEW.team_id,NEW.recipient_uid,NEW.role,1);\n  INSERT INTO dev_membership_audit(team_id,actor_uid,subject_uid,event,role)\n  VALUES(NEW.team_id,NEW.recipient_uid,NEW.recipient_uid,'accepted',NEW.role);\nEND", 'dev_invite_revoked': "CREATE TRIGGER dev_invite_revoked AFTER UPDATE OF revoked_at ON dev_team_invites\nWHEN OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL\nBEGIN\n  INSERT INTO dev_membership_audit(team_id,actor_uid,subject_uid,event,role)\n  VALUES(NEW.team_id,NEW.revoked_by,NEW.recipient_uid,'invite_revoked',NEW.role);\nEND"}
+          statements = ['-- DEV only. Additive, no data rows, no changes to production or existing game tables.\n-- An operator must separately approve each fictional adult test identity.\nCREATE TABLE IF NOT EXISTS dev_adult_enrollment (\n  uid TEXT PRIMARY KEY NOT NULL,\n  approved INTEGER NOT NULL CHECK(approved IN (0,1))\n);\n', "CREATE TABLE IF NOT EXISTS dev_team_invites (\n  digest TEXT PRIMARY KEY NOT NULL CHECK(length(digest)=64),\n  team_id TEXT NOT NULL REFERENCES teams(id) CHECK(team_id IN ('demo-team-a','demo-team-b')),\n  recipient_uid TEXT NOT NULL REFERENCES dev_adult_enrollment(uid),\n  issuer_uid TEXT NOT NULL REFERENCES accounts(uid),\n  role TEXT NOT NULL CHECK(role IN ('parent','scorekeeper')),\n  expires_at INTEGER NOT NULL,\n  accepted_at INTEGER,\n  revoked_at INTEGER,\n  revoked_by TEXT,\n  CHECK(accepted_at IS NULL OR revoked_at IS NULL)\n);\n", "CREATE TABLE IF NOT EXISTS dev_membership_audit (\n  id INTEGER PRIMARY KEY,\n  team_id TEXT NOT NULL,\n  actor_uid TEXT NOT NULL,\n  subject_uid TEXT NOT NULL,\n  event TEXT NOT NULL CHECK(event IN ('issued','accepted','invite_revoked')),\n  role TEXT NOT NULL CHECK(role IN ('parent','scorekeeper')),\n  at INTEGER NOT NULL DEFAULT (unixepoch())\n);\n", "CREATE TRIGGER IF NOT EXISTS dev_invite_issued AFTER INSERT ON dev_team_invites\nBEGIN\n  INSERT INTO dev_membership_audit(team_id,actor_uid,subject_uid,event,role)\n  VALUES(NEW.team_id,NEW.issuer_uid,NEW.recipient_uid,'issued',NEW.role);\nEND;\n", "CREATE TRIGGER IF NOT EXISTS dev_invite_accepted AFTER UPDATE OF accepted_at ON dev_team_invites\nWHEN OLD.accepted_at IS NULL AND NEW.accepted_at IS NOT NULL\nBEGIN\n  INSERT INTO accounts(uid) VALUES(NEW.recipient_uid) ON CONFLICT(uid) DO NOTHING;\n  INSERT INTO memberships(team_id,uid,role,active) VALUES(NEW.team_id,NEW.recipient_uid,NEW.role,1);\n  INSERT INTO dev_membership_audit(team_id,actor_uid,subject_uid,event,role)\n  VALUES(NEW.team_id,NEW.recipient_uid,NEW.recipient_uid,'accepted',NEW.role);\nEND;\n", "CREATE TRIGGER IF NOT EXISTS dev_invite_revoked AFTER UPDATE OF revoked_at ON dev_team_invites\nWHEN OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL\nBEGIN\n  INSERT INTO dev_membership_audit(team_id,actor_uid,subject_uid,event,role)\n  VALUES(NEW.team_id,NEW.revoked_by,NEW.recipient_uid,'invite_revoked',NEW.role);\nEND;\n"]
+          smoke()
+          actual=objects()
+          confirm_objects(actual)
+          confirm_empty(actual)
+          check(active()==old,'Active version changed')
+          for stmt in statements:
+              query(stmt)
+          actual=objects()
+          check(set(actual)==set(expected_objects),'Incomplete enrollment schema')
+          confirm_objects(actual)
+          confirm_empty(actual)
+          report('DEV-only enrollment schema installed and verified: 3 empty tables, 3 triggers. No identities approved or memberships granted.')
+          check(active()==old,'Active version changed')
+          try:
+              switch(target)
+              for _ in range(3):
+                  time.sleep(3)
+                  smoke(True)
+              check(active()==target,'Deployment not active')
+              confirm_empty(objects())
+          except Exception:
+              if active()==target:
+                  switch(old)
+                  check(active()==old,'Rollback verification failed')
+                  smoke()
+                  report('Previous DEV Worker restored; additive empty schema retained.')
+              raise
+          report('Activated DEV invitation candidate: '+target)
+          report('Health and anonymous invitation rejection passed. Adult allowlist remains empty; signed-in invitation rehearsal pending.')
+          report('No production changes, no real data accessed, no invitations issued.')
+          PY
