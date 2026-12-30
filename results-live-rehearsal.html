@@ -1,0 +1,41 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://www.gstatic.com; style-src 'unsafe-inline'; connect-src 'self' https://www.gstatic.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://tahoma-hoops-api-dev.mattlockmon.workers.dev; frame-src 'self'; form-action 'none'; base-uri 'none'"><title>DEV results rehearsal</title><style>body{font:16px system-ui;background:#101827;color:#eef3fa;max-width:900px;margin:16px auto;padding:12px}button,input{font:inherit;padding:10px;margin:5px;max-width:90%}iframe{width:100%;height:600px;border:1px solid #789}pre{white-space:pre-wrap}</style>
+<h1>Temporary DEV results rehearsal</h1><p>Fictional adult test accounts only. No real stats. Do not close until the fixtures are cleaned up.</p><label>Operator Gmail address<input id="base" type="email" autocomplete="off"></label><button id="create">Create three temporary accounts</button><button id="verify" disabled>Verify accounts and show fixture IDs</button><button id="run" disabled>Run live results checks</button><button id="delete" disabled>Delete only temporary accounts</button><pre id="out" role="status"></pre>
+<script type="module">
+const $=id=>document.getElementById(id), log=t=>$('out').textContent+=t+'\n', api='https://tahoma-hoops-api-dev.mattlockmon.workers.dev';
+const roles=['admin','parent','score'], people=[];let f,busy=false,deleted=false;
+function assert(v,t){if(!v)throw Error(t);log('PASS: '+t)}
+async function operation(fn){if(busy)return;busy=true;try{await fn()}catch(e){log('STOP: '+(e.code||e.message||'unknown error'))}finally{busy=false}}
+async function call(p,path,body,expect=200){const r=await fetch(api+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+await p.user.getIdToken(),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),cache:'no-store',credentials:'omit',redirect:'error'});if(r.status!==expect||r.headers.get('Cache-Control')!=='no-store')throw Error('Unexpected HTTP '+r.status+' '+path);return r.json()}
+$('create').onclick=()=>operation(async()=>{
+ if(people.length||location.pathname!=='/tahoma-hoops-dev/results-live-rehearsal.html')throw Error('Wrong state or path');
+ const base=$('base').value.trim();if(!/^[a-z0-9.]+@gmail\.com$/i.test(base))throw Error('Operator Gmail required');$('base').value='';
+ const src=await (await fetch('./cloud-sync-preview.html',{cache:'no-store'})).text();
+ const match=src.match(/const previewConfig=\{apiKey:"(AIza[A-Za-z0-9_-]{30,45})",authDomain:"tahoma-hoops-dev.firebaseapp.com",projectId:"tahoma-hoops-dev"/);if(!match)throw Error('DEV config missing');
+ const [a,auth]=await Promise.all([import('https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js'),import('https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js')]);f=auth;
+ for(const role of roles){const email=base.replace('@','+hoops-dev-results-'+role+'1230r@'),password=Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join('')+'Aa9!';
+ const session=f.initializeAuth(a.initializeApp({apiKey:match[1],authDomain:'tahoma-hoops-dev.firebaseapp.com',projectId:'tahoma-hoops-dev'},'ui-'+role),{persistence:f.inMemoryPersistence});
+ const {user}=await f.createUserWithEmailAndPassword(session,email,password);people.push({role,email,password,user,session});$('delete').disabled=false;await f.sendEmailVerification(user);log('Verification sent: '+role)}
+ $('verify').disabled=false;
+});
+$('verify').onclick=()=>operation(async()=>{if(people.length!==3)throw Error('Missing fixture');for(const p of people){await p.user.reload();await p.user.getIdToken(true);if(!p.user.emailVerified){log('Waiting for '+p.role);return}const me=await call(p,'/me');assert(me.authenticated&&me.emailVerified,p.role+' verified');log(p.role+' UID: '+p.user.uid)}$('run').disabled=false});
+$('run').onclick=()=>operation(async()=>{
+ if(people.length!==3||deleted||people.some(p=>!p.user.emailVerified))throw Error('Not verified');
+ $('run').disabled=true;const [a,p,s]=people,A='demo-team-a',B='demo-team-b';
+ const results=(x,t,status=200)=>call(x,'/dev/team-results/'+t,undefined,status);
+ const games={ [A]:[[24,18],[16,21],[30,20]], [B]:[[12,15],[20,14]] };
+ async function check(x,t){const r=await results(x,t),g=games[t],season=t===A?{games:3,wins:2,losses:1,ties:0,points:70,allowed:59}:{games:2,wins:1,losses:1,ties:0,points:32,allowed:29};
+ assert(Object.keys(r).sort().join(',')==='games,realDataAccess,scope,season,team'&&r.scope==='fictional-dev'&&r.realDataAccess===false&&r.team.id===t&&r.team.name===(t===A?'Demo Hawks':'Demo Bears')&&Object.keys(r.team).length===2&&r.games.length===g.length&&r.games.every((v,i)=>Object.keys(v).sort().join(',')==='allowed,id,points,result'&&v.id==='demo-result-'+(i+1)&&v.points===g[i][0]&&v.allowed===g[i][1]&&v.result===(v.points>v.allowed?'W':'L'))&&Object.keys(r.season).length===6&&Object.entries(season).every(([k,v])=>r.season[k]===v),x.role+' exact fictional scores and totals '+t+'; no private fields');}
+ async function deny(x,t){const d=await results(x,t,404);assert(Object.keys(d).length===1&&d.error==='Not found',x.role+' denied '+t)}
+ await check(a,A);await check(p,A);await check(s,A);await check(s,B);await deny(a,B);await deny(p,B);
+ await deny(a,'not-a-team');
+ await call(p,'/dev/team-memberships/'+A+'/remove',{memberUid:s.user.uid},404);
+ await call(s,'/dev/team-memberships/'+A+'/remove',{memberUid:p.user.uid},404);
+ assert((await call(a,'/dev/team-memberships/'+A+'/remove',{memberUid:p.user.uid})).removed===true,'admin removes parent');
+ await deny(p,A);await deny(p,B);
+ assert((await call(a,'/dev/team-memberships/'+A+'/remove',{memberUid:s.user.uid})).removed===true,'admin removes scorekeeper from A');
+ await deny(s,A);await check(s,B);await check(a,A);
+ log('PASS LIVE RESULTS REHEARSAL. Withdraw all fixture memberships and enrollments in DEV D1; then click cleanup.');
+});
+$('delete').onclick=()=>operation(async()=>{for(const p of people){await p.user.getIdToken(true);const d=await call(p,'/dev/team-access');if(d.teams.length)throw Error('Withdraw fixture membership before deletion');for(const t of ['demo-team-a','demo-team-b'])await call(p,'/dev/team-results/'+t,undefined,404);log('PASS: '+p.role+' results denied after withdrawal');}
+ for(const p of people){await f.deleteUser(p.user);p.password='';log('Deleted fixture '+p.role)}deleted=true;people.length=0;$('delete').disabled=true;log('PASS cleanup')});
+</script></html>
