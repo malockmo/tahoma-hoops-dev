@@ -1,0 +1,44 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://www.gstatic.com; style-src 'unsafe-inline'; connect-src 'self' https://www.gstatic.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://tahoma-hoops-api-dev.mattlockmon.workers.dev; frame-src 'self'; form-action 'none'; base-uri 'none'"><title>DEV UI rehearsal</title><style>body{font:16px system-ui;background:#101827;color:#eef3fa;max-width:900px;margin:16px auto;padding:12px}button,input{font:inherit;padding:10px;margin:5px;max-width:90%}iframe{width:100%;height:600px;border:1px solid #789}pre{white-space:pre-wrap}</style>
+<h1>Temporary DEV team access rehearsal</h1><p>Fictional adult test accounts only. No real stats. Do not close until the fixtures are cleaned up.</p><label>Operator Gmail address<input id="base" type="email" autocomplete="off"></label><button id="create">Create three temporary accounts</button><button id="verify" disabled>Verify accounts and show fixture IDs</button><button id="run" disabled>Run live UI checks</button><button id="delete" disabled>Delete only temporary accounts</button><pre id="out" role="status"></pre><div id="frames"></div>
+<script type="module">
+const $=id=>document.getElementById(id), log=t=>$('out').textContent+=t+'\n', api='https://tahoma-hoops-api-dev.mattlockmon.workers.dev';
+const roles=['admin','parent','score'], people=[];let f,busy=false,deleted=false;
+function assert(v,t){if(!v)throw Error(t);log('PASS: '+t)}
+async function operation(fn){if(busy)return;busy=true;try{await fn()}catch(e){log('STOP: '+(e.code||e.message||'unknown error'))}finally{busy=false}}
+async function call(p,path,body,expect=200){const r=await fetch(api+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+await p.user.getIdToken(),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),cache:'no-store',credentials:'omit',redirect:'error'});if(r.status!==expect||r.headers.get('Cache-Control')!=='no-store')throw Error('Unexpected HTTP '+r.status+' '+path);return r.json()}
+const until=async(test,reason)=>{for(let i=0;i<100;i++){if(test())return;await new Promise(r=>setTimeout(r,150))}throw Error(reason)};
+const el=(p,id)=>p.frame.contentDocument?.getElementById(id), waitStatus=(p,s)=>until(()=>el(p,'status')?.textContent.includes(s),p.role+' expected '+s);
+function submit(p,id,fields){for(const [k,v] of Object.entries(fields))el(p,k).value=v;el(p,id).requestSubmit()}
+function visible(p,id){return !el(p,id).hidden}
+$('create').onclick=()=>operation(async()=>{
+ if(people.length||location.pathname!=='/tahoma-hoops-dev/ui-live-rehearsal.html')throw Error('Wrong state or path');
+ const base=$('base').value.trim();if(!/^[a-z0-9.]+@gmail\.com$/i.test(base))throw Error('Operator Gmail required');$('base').value='';
+ const src=await (await fetch('./cloud-sync-preview.html',{cache:'no-store'})).text();
+ const match=src.match(/const previewConfig=\{apiKey:"(AIza[A-Za-z0-9_-]{30,45})",authDomain:"tahoma-hoops-dev.firebaseapp.com",projectId:"tahoma-hoops-dev"/);if(!match)throw Error('DEV config missing');
+ const [a,auth]=await Promise.all([import('https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js'),import('https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js')]);f=auth;
+ for(const role of roles){const email=base.replace('@','+hoops-dev-ui-'+role+'1230@'),password=Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join('')+'Aa9!';
+ const session=f.initializeAuth(a.initializeApp({apiKey:match[1],authDomain:'tahoma-hoops-dev.firebaseapp.com',projectId:'tahoma-hoops-dev'},'ui-'+role),{persistence:f.inMemoryPersistence});
+ const {user}=await f.createUserWithEmailAndPassword(session,email,password);people.push({role,email,password,user,session});$('delete').disabled=false;await f.sendEmailVerification(user);log('Verification sent: '+role)}
+ $('verify').disabled=false;
+});
+$('verify').onclick=()=>operation(async()=>{if(people.length!==3)throw Error('Missing fixture');for(const p of people){await p.user.reload();await p.user.getIdToken(true);if(!p.user.emailVerified){log('Waiting for '+p.role);return}const me=await call(p,'/me');assert(me.authenticated&&me.emailVerified,p.role+' verified');log(p.role+' UID: '+p.user.uid)}$('run').disabled=false});
+$('run').onclick=()=>operation(async()=>{
+ if(people.length!==3||deleted||people.some(p=>!p.user.emailVerified))throw Error('Not verified');
+ $('run').disabled=true;const [a,p,s]=people,A='demo-team-a',B='demo-team-b';
+ for(const x of people){const title=document.createElement('h2');title.textContent=x.role;const frame=document.createElement('iframe');frame.src='team-access-preview.html?ui-rehearsal='+x.role;frame.title=x.role+' preview';$('frames').append(title,frame);x.frame=frame;await until(()=>el(x,'signin')?.onsubmit,'Preview failed to initialize '+x.role);submit(x,'signin',{email:x.email,password:x.password});await waitStatus(x,'Access refreshed');assert(visible(x,'session'),x.role+' real sign-in')}
+ assert(visible(a,'manage')&&el(a,'teams').textContent.includes('Administrator'),'admin-only controls visible');
+ assert(!visible(p,'manage')&&!visible(s,'manage'),'non-admin controls hidden');
+ assert(el(p,'teams').textContent.includes('Parent'),'parent team visible');assert(el(s,'teams').textContent.includes('Scorekeeper')&&el(s,'teams').textContent.includes('Demo Bears'),'scorekeeper team B visible');
+ submit(a,'issue',{recipient:s.user.uid,role:'scorekeeper'});await waitStatus(a,'Invitation created');assert(visible(a,'issued'),'UI invitation issued');
+ el(a,'revokeIssued').click();await waitStatus(a,'Pending invitation revoked');assert(!visible(a,'issued'),'UI invitation revoked');
+ const invite=await call(a,'/dev/team-invitations/'+A+'/issue',{recipientUid:s.user.uid,role:'scorekeeper'},201);
+ submit(s,'accept',{joinTeam:A,joinCode:invite.code});await waitStatus(s,'Invitation accepted');assert(el(s,'teams').textContent.includes('Demo Hawks')&&el(s,'teams').textContent.includes('Demo Bears'),'UI acceptance preserves other team');
+ el(a,'refresh').click();await waitStatus(a,'Access refreshed');assert(el(a,'members').textContent.includes('Parent')&&el(a,'members').textContent.includes('Scorekeeper'),'admin directory updated');
+ a.frame.contentWindow.confirm=()=>true;const row=[...el(a,'members').querySelectorAll('.member')].find(n=>n.textContent.includes('Parent'));if(!row)throw Error('Parent row missing');row.querySelector('button').click();await waitStatus(a,'Member removed');assert(el(a,'members').textContent.includes('Removed'),'UI removal recorded');
+ el(p,'refresh').click();await waitStatus(p,'Access refreshed');assert(el(p,'teams').textContent.includes('No active demo teams'),'removed parent loses team in UI');
+ for(const x of people){el(x,'signout').click();await waitStatus(x,'Signed out');assert(!visible(x,'session'),x.role+' signed out')}
+ log('PASS ALL LIVE UI CHECKS. Withdraw fixture memberships and enrollment in DEV D1, then delete only temporary accounts.');
+});
+$('delete').onclick=()=>operation(async()=>{for(const p of people){if(p.frame)p.frame.remove();await p.user.getIdToken(true);const d=await call(p,'/dev/team-access');if(d.teams.length)throw Error('Withdraw fixture membership before deletion');}
+ for(const p of people){await f.deleteUser(p.user);p.password='';log('Deleted fixture '+p.role)}deleted=true;people.length=0;$('delete').disabled=true;log('PASS cleanup')});
+</script></html>
