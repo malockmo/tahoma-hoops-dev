@@ -821,6 +821,171 @@ function openUnifiedAccount12C9(){window.dispatchEvent(new Event('tahoma-account
 function syncAccountAvailability12C9(){for(const id of ['unifiedAccountButton12C9','unifiedSettingsAccount12C9','cloudReadinessOpen12C10'])$(id).disabled=!accountAllowed13()}
 const authRender12C9=render;render=function(...args){const result=authRender12C9.apply(this,args);syncAccountAvailability12C9();return result};new MutationObserver(syncAccountAvailability12C9).observe(document.documentElement,{attributes:true,attributeFilter:['data-privacy-lock']});syncAccountAvailability12C9();
 </script><script type="module">
+// Bundled exact tested DEV modules; only the ES export is scoped for this standalone candidate.
+const storageFactory13=(()=>{
+// Tahoma Hoops DEV — persistence adapter for the tested sync engine.
+// Inject the existing isolated previewStorage envelope, never production localStorage.
+const clone = value => JSON.parse(JSON.stringify(value));
+const canonical = value => value === null || typeof value !== "object"
+  ? JSON.stringify(value)
+  : Array.isArray(value) ? "[" + value.map(canonical).join(",") + "]"
+    : "{" + Object.keys(value).sort().map(k => JSON.stringify(k) + ":" + canonical(value[k])).join(",") + "}";
+const same = (a, b) => canonical(a) === canonical(b);
+const META = "th-cloud-preview";
+const BACKUPS = "th-sync-recovery-dev";
+const RECOVERY = "th-recovery-v1";
+const fields = {
+  roster: "th-roster", game: "th-game", history: "th-history", schedule: "th-schedule-cache"
+};
+
+function createDevSyncStore({storage, readRaw, snapshotFromRaw, validSnapshot, isEmpty, maxBackups = 10}) {
+  if (![storage?.assertCurrent, storage?.getItem, storage?.apply, readRaw,
+        snapshotFromRaw, validSnapshot, isEmpty].every(v => typeof v === "function"))
+    throw Error("invalid-storage");
+  let fingerprint, version = 0;
+  function observe() {
+    storage.assertCurrent();
+    const raw = readRaw();
+    const rawMeta = storage.getItem(META);
+    const rawBackups = storage.getItem(BACKUPS);
+    const local = snapshotFromRaw(raw);
+    const meta = rawMeta === null ? null : JSON.parse(rawMeta);
+    const backups = rawBackups === null ? [] : JSON.parse(rawBackups);
+    if ((!validSnapshot(local) && !isEmpty(local)) || !Array.isArray(backups) ||
+        backups.length > maxBackups || (meta !== null && typeof meta !== "object"))
+      throw Error("invalid-storage");
+    const sig = canonical({raw, rawMeta, rawBackups});
+    if (fingerprint !== undefined && sig !== fingerprint) {
+      if (!Number.isSafeInteger(version + 1)) throw Error("invalid-storage");
+      version++;
+    }
+    fingerprint = sig;
+    return {raw, state: {version, local, meta, backups}};
+  }
+  const encodeSnapshot = snapshot => Object.fromEntries(
+    Object.entries(fields).map(([name, key]) => [key, JSON.stringify(snapshot[name])])
+  );
+  function recovery(raw, reason) {
+    return JSON.stringify({raw: clone(raw), reason, at: new Date().toISOString()});
+  }
+  function commit(expectedVersion, next) {
+    const {raw, state: prior} = observe();
+    if (prior.version !== expectedVersion) return false;
+    if (!next || !next.meta || typeof next.meta.owner !== "string" ||
+        (prior.meta && prior.meta.owner !== next.meta.owner) ||
+        !Array.isArray(next.backups) || next.backups.length > maxBackups ||
+        !same(next.backups.slice(0, prior.backups.length), prior.backups))
+      throw Error("invalid-storage");
+    const added = next.backups.length - prior.backups.length;
+    const replaced = !same(next.local, prior.local);
+    if (added < 0 || added > 1 || (replaced && added !== 1)) throw Error("invalid-storage");
+    if (replaced && !validSnapshot(next.local)) throw Error("invalid-storage");
+    if (added === 1) {
+      const checkpoint = next.backups.at(-1);
+      if (!checkpoint || checkpoint.owner !== next.meta.owner ||
+          !same(checkpoint.local, prior.local) || !same(checkpoint.meta, prior.meta))
+        throw Error("invalid-storage");
+    }
+    const changes = {[META]: JSON.stringify(next.meta)};
+    if (replaced) Object.assign(changes, encodeSnapshot(next.local));
+    if (added) {
+      changes[BACKUPS] = JSON.stringify(next.backups);
+      changes[RECOVERY] = recovery(raw, "Before restoring fictional cloud season");
+    }
+    // Single atomic apply preserves scoring, metadata and recovery together.
+    storage.apply(changes);
+    const after = observe().state;
+    if (!same(after.local, next.local) || !same(after.meta, next.meta) ||
+        !same(after.backups, next.backups)) throw Error("invalid-storage");
+    return true;
+  }
+  // Caller verifies the immutable Phase 8 seed checksum and gets explicit confirmation.
+  // Never replace a nonempty local season or a season linked to an account.
+  function stageSeed(expectedVersion, snapshot) {
+    const {raw, state} = observe();
+    if (state.version !== expectedVersion) return false;
+    if (state.meta !== null || state.backups.length || !isEmpty(state.local) ||
+        !validSnapshot(snapshot)) throw Error("invalid-storage");
+    storage.apply({...encodeSnapshot(snapshot),
+      [RECOVERY]: recovery(raw, "Before staging verified fictional cloud season")});
+    if (!same(observe().state.local, snapshot)) throw Error("invalid-storage");
+    return true;
+  }
+  return Object.freeze({read: () => clone(observe().state), commit, stageSeed});
+}
+return createDevSyncStore;})();
+const engineFactory13=(()=>{
+// Tahoma Hoops DEV 12C.11 — pure sync state machine. No network or browser storage here.
+// Adapters MUST enforce server authentication, per-owner routing, fictional snapshot validation,
+// and atomic compare-and-swap of {version, local, meta, backups}. Never attach to production.
+const clone=v=>JSON.parse(JSON.stringify(v));
+const canonical=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(canonical).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
+const same=(a,b)=>canonical(a)===canonical(b);
+const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).length;
+const fail=code=>({code});
+const validSession=s=>!!s&&s.scope==='fictional-dev'&&s.verified===true&&s.enrolled===true&&s.activeTeam===true&&typeof s.uid==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(s.uid)&&Number.isSafeInteger(s.epoch);
+function createSyncEngine({session,online,store,transport,validSnapshot,isEmpty,operation=()=>crypto.randomUUID(),maxBytes=65536,maxRevision=200,maxBackups=10}){
+ let busy=false;
+ const snapshotOK=x=>x!==null&&typeof x==='object'&&validSnapshot(x)&&bytes(x)<=maxBytes;
+ const opOK=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{8,128}$/.test(x);
+ const recordOK=r=>!!r&&Number.isInteger(r.revision)&&r.revision>=1&&r.revision<=maxRevision&&opOK(r.operation)&&snapshotOK(r.snapshot);
+ function metaOK(m){return !!m&&typeof m.owner==='string'&&Number.isInteger(m.revision)&&m.revision>=0&&m.revision<=maxRevision&&(m.revision===0?m.base===null:snapshotOK(m.base))&&typeof m.conflict==='boolean'&&(m.pending===null||(!!m.pending&&m.pending.expected===m.revision&&opOK(m.pending.operation)&&snapshotOK(m.pending.snapshot)&&bytes(m.pending)<=maxBytes));}
+ const read=()=>{const x=store.read();if(!x||!Number.isSafeInteger(x.version)||!Array.isArray(x.backups)||!snapshotOK(x.local)||(x.meta!==null&&!metaOK(x.meta)))throw Error('invalid-storage');return clone(x)};
+ const save=(prior,next)=>store.commit(prior.version,clone(next))===true;
+ function fresh(s){const a=session();return validSession(a)&&a.uid===s.uid&&a.epoch===s.epoch&&online()===true;}
+ function current(r){if(!r||!Object.hasOwn(r,'current')||(r.current!==null&&!recordOK(r.current)))throw Error('invalid-response');return r.current;}
+ async function guarded(fn){if(busy)return fail('busy');const s=session();if(!validSession(s))return fail('not-authorized');if(!online())return fail('offline');busy=true;try{return await fn(clone(s))}catch(e){return fail(e?.message==='invalid-storage'?'invalid-storage':e?.message==='invalid-response'?'invalid-response':'unavailable')}finally{busy=false}}
+ function conflict(s,previous){if(!fresh(s))return fail('session-changed');const now=read();if(!same(now.meta,previous))return fail('storage-changed');return save(now,{...now,meta:{...now.meta,conflict:true}})?fail('conflict'):fail('storage-changed');}
+ async function sync({start=false}={}){return guarded(async s=>{
+  let x=read(),m=x.meta;
+  if(m&&m.owner!==s.uid)return fail('owner-mismatch');
+  if(m?.conflict)return fail('conflict');
+  if(m===null){
+   if(!start)return fail('not-enabled');
+   const remote=current(await transport.get(s.uid));if(!fresh(s))return fail('session-changed');
+   if(remote!==null)return fail('restore-required');
+   const now=read();if(now.version!==x.version||now.meta!==null||!same(now.local,x.local))return fail('storage-changed');
+   m={owner:s.uid,revision:0,base:null,pending:null,conflict:false};x=now;
+  }
+  if(!m.pending&&m.revision>0&&same(x.local,m.base)){
+   const remote=current(await transport.get(s.uid));if(!fresh(s))return fail('session-changed');
+   if(!remote||remote.revision!==m.revision||!same(remote.snapshot,m.base))return conflict(s,m);
+   const now=read();if(!same(now.meta,m))return fail('storage-changed');return {code:same(now.local,m.base)?'synced':'local-changes',revision:m.revision};
+  }
+  if(!m.pending){
+   if(m.revision>=maxRevision)return fail('revision-limit');
+   const pending={expected:m.revision,operation:operation(),snapshot:clone(x.local)};
+   if(!opOK(pending.operation)||bytes(pending)>maxBytes)return fail('invalid-payload');
+   const next={...m,pending};if(!fresh(s))return fail('session-changed');
+   if(!save(x,{...x,meta:next}))return fail('storage-changed');
+   m=next;
+  }
+  if(!fresh(s))return fail('session-changed');
+  const staged=read();if(!same(staged.meta,m))return fail('storage-changed');
+  let reply;try{reply=await transport.post(s.uid,clone(m.pending));}catch(e){if(!fresh(s))return fail('session-changed');if(e?.status===409)return conflict(s,m);return fail(e?.status===401||e?.status===403?'not-authorized':e?.status===400||e?.status===413?'rejected':'retry-pending');}
+  if(!fresh(s))return fail('session-changed');
+  const c=reply?.committed,r=current(reply);if(!recordOK(c)||!r||c.operation!==m.pending.operation||c.revision!==m.pending.expected+1||!same(c.snapshot,m.pending.snapshot)||r.revision<c.revision||(r.revision===c.revision&&!same(r,c)))return fail('invalid-response');
+  const now=read();if(!same(now.meta,m))return fail('storage-changed');
+  const next={owner:s.uid,revision:c.revision,base:clone(c.snapshot),pending:null,conflict:r.revision!==c.revision};
+  if(!save(now,{...now,meta:next}))return fail('storage-changed');
+  return {code:next.conflict?'conflict':same(now.local,next.base)?'synced':'local-changes',revision:next.revision};
+ });}
+ async function restore({confirmed=false,discardPending=false}={}){return guarded(async s=>{
+  if(!confirmed)return fail('cancelled');const x=read();
+  if(x.meta&&x.meta.owner!==s.uid)return fail('owner-mismatch');
+  if(!x.meta&&!isEmpty(x.local))return fail('local-data-present');
+  if(x.meta?.pending&&!discardPending)return fail('pending-confirmation-required');
+  if(x.backups.length>=maxBackups)return fail('backup-limit');
+  const r=current(await transport.get(s.uid));if(!fresh(s))return fail('session-changed');if(!r)return fail('no-copy');
+  const now=read();if(now.version!==x.version||!same(now.local,x.local)||!same(now.meta,x.meta))return fail('storage-changed');
+  const backup={owner:s.uid,local:clone(now.local),meta:clone(now.meta),beforeRevision:r.revision};
+  const next={owner:s.uid,revision:r.revision,base:clone(r.snapshot),pending:null,conflict:false};
+  if(!save(now,{...now,local:clone(r.snapshot),meta:next,backups:[...now.backups,backup]}))return fail('storage-changed');
+  return {code:'restored',revision:r.revision};
+ });}
+ return Object.freeze({sync,restore});
+}
+return createSyncEngine;})();
 
 const host=document.getElementById('sharedFrameHost12C8'), root=host.attachShadow({mode:'open'});root.append(document.getElementById('sharedTemplate12C9').content.cloneNode(true));const dialog=document.getElementById('sharedTeamDialog12C8'), $=id=>root.getElementById(id), api='https://tahoma-hoops-api-dev.mattlockmon.workers.dev';
 const names={'demo-team-a':'Demo Hawks','demo-team-b':'Demo Bears'}, hasTeam=t=>Object.hasOwn(names,t), validUid=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(v),validCode=v=>/^[0-9a-f]{64}$/.test(v);
@@ -886,7 +1051,7 @@ async function authorize13(uid){fixtureScope13();const e=accessEpoch,u=user;ensu
 async function syncRaw13(uid,path,body,allowMissing=false){const e=accessEpoch,u=await authorize13(uid);ensureActive(e);const writing=body!==undefined;if(![syncRoute13,seedRoute13].includes(path)||writing&&(path===seedRoute13?body!==seedRaw13:!validSeasonSnapshot(body?.snapshot)||!Number.isInteger(body.expected)||body.expected<0||body.expected>200||!/^[-a-f0-9]{36}$/.test(body.operation)))throw Error('Invalid fictional payload.');const token=await u.getIdToken();ensureActive(e);if(user!==u||cloudUser!==u)throw authError13();const res=await fetch(api+path,{method:writing?'POST':'GET',headers:{Authorization:'Bearer '+token,...(writing?{'Content-Type':'application/json'}:{})},...(writing?{body:path===seedRoute13?body:JSON.stringify(body)}:{}),cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(10000)});ensureActive(e);if(user!==u||cloudUser!==u)throw authError13();if(res.headers.get('Cache-Control')!=='no-store')throw Error('Unexpected response.');if(allowMissing&&!writing&&res.status===404)return null;if(res.status!==200&&!(writing&&res.status===201)){if(res.status===401||res.status===403){cloudUser=null;cloudPaint()}throw Object.assign(Error('Cloud request unavailable.'),{status:res.status})}const value=await res.json();ensureActive(e);if(user!==u||cloudUser!==u)throw authError13();return value}
 function current13(d){if(!d||!Object.hasOwn(d,'current')||(d.current!==null&&!cloudCheckRecord(d.current)))throw Error('Unexpected response.');return d}
 const transport13={get:async uid=>current13(await syncRaw13(uid,syncRoute13)),post:async(uid,body)=>{const d=current13(await syncRaw13(uid,syncRoute13,body));cloudCheckRecord(d.committed);return d}};
-async function initSync13(){if(store13&&engine13)return;const [s,e]=await Promise.all([import('./sync-store-dev.js').catch(()=>{throw Error('DEV storage adapter could not load.')}),import('./sync-engine-dev.js').catch(()=>{throw Error('DEV sync engine could not load.')})]);if(typeof s.createDevSyncStore!=='function'||typeof e.createSyncEngine!=='function')throw Error('DEV sync modules unavailable.');store13=s.createDevSyncStore({storage:previewStorage,readRaw:raw100,snapshotFromRaw:snapshot13,validSnapshot:validSeasonSnapshot,isEmpty:empty13});engine13=e.createSyncEngine({session:()=>active()&&user&&verified&&user===cloudUser?{uid:user.uid,epoch:accessEpoch,scope:'fictional-dev',verified:true,enrolled:true,activeTeam:true}:null,online:()=>navigator.onLine,store:store13,transport:transport13,validSnapshot:s=>validSeasonSnapshot(s)||empty13(s),isEmpty:empty13});}
+async function initSync13(){if(store13&&engine13)return;const s={createDevSyncStore:storageFactory13},e={createSyncEngine:engineFactory13};if(typeof s.createDevSyncStore!=='function'||typeof e.createSyncEngine!=='function')throw Error('DEV sync modules unavailable.');store13=s.createDevSyncStore({storage:previewStorage,readRaw:raw100,snapshotFromRaw:snapshot13,validSnapshot:validSeasonSnapshot,isEmpty:empty13});engine13=e.createSyncEngine({session:()=>active()&&user&&verified&&user===cloudUser?{uid:user.uid,epoch:accessEpoch,scope:'fictional-dev',verified:true,enrolled:true,activeTeam:true}:null,online:()=>navigator.onLine,store:store13,transport:transport13,validSnapshot:s=>validSeasonSnapshot(s)||empty13(s),isEmpty:empty13});}
 const syncText13={synced:'All fictional changes synced.', 'local-changes':'More local changes saved. Sync again.', 'retry-pending':'Connection interrupted. Saved locally; Sync now retries safely.', conflict:'Newer cloud copy detected. Local stats kept. Restore only if you want the cloud copy.', 'restore-required':'Cloud copy already exists. Use Restore latest season.', 'local-data-present':'Local-only stats exist. Export a backup; use an empty DEV copy to restore.', 'pending-confirmation-required':'Pending changes require explicit discard confirmation.', 'owner-mismatch':'This device copy belongs to another account.', 'not-authorized':'Verified demo team access required.', 'session-changed':'Account panel changed. Local data is retained.', 'no-copy':'No cloud copy yet.', 'not-enabled':'Start fictional cloud season first.', 'storage-changed':'Local data changed. Reopen or retry.', 'backup-limit':'Recovery limit reached. Local data kept.', 'invalid-storage':'Local data is not the approved fictional season. Local stats kept.', offline:'Offline. Local stats stay on this device.', rejected:'Cloud rejected the fictional data. Local stats kept.'};
 function paintSync13(result){const msg=syncText13[result.code]||'Sync unavailable. Local stats kept.';$('cloudReadiness12C10').textContent=msg;cloudDetail=msg;cloudPaint()}
 async function seedCheck13(uid){const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(seedRaw13))),b=>b.toString(16).padStart(2,'0')).join('');const snapshot=seasonFromRaw(JSON.parse(seedRaw13));if(hash!==seedDigest13||!validSeasonSnapshot(snapshot))throw Error('Invalid fictional seed.');let record=await syncRaw13(uid,seedRoute13,undefined,true);if(!record){await syncRaw13(uid,seedRoute13,seedRaw13);record=await syncRaw13(uid,seedRoute13)}if(record?.sample?.kind!=='fictional-season-migration'||record.sample.digest!==seedDigest13||record.sample.raw!==seedRaw13||record.revision!==1)throw Error('Unexpected fictional seed.');return snapshot}
