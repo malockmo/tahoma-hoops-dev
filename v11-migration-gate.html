@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'"><title>Tahoma Hoops DEV · v1.1 migration gate</title><style>body{background:#0c1422;color:#f0f4fa;font:16px system-ui;margin:0}main{max-width:760px;margin:auto;padding:20px}h1{color:#ffd052}section{background:#17253a;border:1px solid #35465e;border-radius:14px;padding:16px}li{padding:5px 0}.pass{color:#8aefbd}.fail{color:#ffb0b4}small{color:#aab9cd}</style><main><h1>v1.1 migration gate · DEV only</h1><p>Deterministic fictional fixtures only. No file picker, account, browser storage or network access. The live app is not changed.</p><section><h2 id="status" role="status">Running compatibility checks…</h2><ol id="results"></ol><small>Passing this gate is not production authorization. Production storage locking, authentication, server policy, privacy scope, and rollback still require verification.</small></section></main><script>
+'use strict';
+// Baseline: production main e8a9316, v1.1 backup schema 1/2. Strict rejection
+// is deliberate: unsupported legacy fields must be reviewed, never dropped or guessed.
+const own=(o,k)=>Object.hasOwn(o,k), object=o=>o!==null&&typeof o==='object'&&!Array.isArray(o),
+ clone=x=>JSON.parse(JSON.stringify(x)), same=(x,y)=>JSON.stringify(x)===JSON.stringify(y),
+ require=(ok,code)=>{if(!ok)throw Error(code)}, integer=x=>Number.isSafeInteger(x)&&x>=0,
+ keys=(o,allowed)=>object(o)&&Object.keys(o).every(k=>allowed.includes(k)),
+ periods=['Q1','Q2','Q3','Q4','OT'], points={'2M':2,'2X':0,'3M':3,'3X':0,'1M':1,'1X':0,REB:0,AST:0,STL:0,BLK:0,TO:0,PF:0},
+ preferenceKeys=['th-last-mode','th-last-player','th-my-player','th-schedule-cache','th-theme','th-wake-pref','th-backup-count'],
+ gameKeys=['id','opp','date','q','events','notes','mode','focus','active','finalUs','finalThem','resultOnly','excludeResult','scoreUnknown','scheduleUid'];
+function validateBackup(b){
+ require(keys(b,['format','version','roster','game','history','preferences'])&&b.format==='tahoma-hoops-backup'&&[1,2].includes(b.version),'backup-format');
+ require(Array.isArray(b.roster)&&Array.isArray(b.history),'backup-structure');
+ const ids=new Set();for(const r of b.roster){require(Array.isArray(r)&&r.length===2&&integer(r[0])&&r[0]<=99&&typeof r[1]==='string'&&r[1].trim()&&r[1].length<=40&&!ids.has(r[0]),'roster');ids.add(r[0])}
+ const gameIds=new Set();for(const [i,g] of [b.game,...b.history].entries()){
+  require(keys(g,gameKeys)&&integer(g.id)&&g.id>0&&!gameIds.has(g.id),'game-identity');gameIds.add(g.id);
+  require(typeof g.opp==='string'&&typeof g.date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(g.date)&&periods.includes(g.q)&&typeof (g.notes??'')==='string'&&Array.isArray(g.events),'game-structure');
+  require(!own(g,'mode')||['team','solo'].includes(g.mode),'game-mode');const solo=g.mode==='solo';
+  require(!own(g,'focus')||g.focus===null||ids.has(g.focus),'game-focus');
+  require(!solo||g.focus===null||ids.has(g.focus),'game-focus');
+  for(const k of ['active','resultOnly','excludeResult','scoreUnknown'])require(!own(g,k)||typeof g[k]==='boolean','game-flags');
+  require(i===0||g.active!==true,'multiple-active-games');
+  require((!own(g,'finalUs')&&!own(g,'finalThem'))||(integer(g.finalUs)&&integer(g.finalThem)),'final-score');
+  require(!own(g,'scheduleUid')||typeof g.scheduleUid==='string','schedule-link');
+  require(!g.resultOnly||(!solo&&g.events.length===0&&integer(g.finalUs)&&integer(g.finalThem)&&g.active!==true),'result-only');
+  for(const e of g.events){require(keys(e,['p','q','type','points'])&&(periods.includes(e.q)||(solo&&e.q===null)),'play-structure');
+   if(e.type==='opp')require(!solo&&e.p===null&&[1,2,3].includes(e.points),'opponent-play');
+   else require(ids.has(e.p)&&own(points,e.type)&&e.points===points[e.type]&&(!solo||e.p===g.focus),'player-play');
+  }
+ }
+ if(b.version===2){require(keys(b.preferences,preferenceKeys),'preferences');for(const v of Object.values(b.preferences))require(v===null||typeof v==='string','preference-value');
+  if(b.preferences['th-schedule-cache']){let d;try{d=JSON.parse(b.preferences['th-schedule-cache'])}catch(_){throw Error('schedule-cache')}
+   require(object(d)&&Array.isArray(d.games)&&d.games.every(g=>object(g)&&typeof g.uid==='string'&&typeof g.opponent==='string'&&typeof g.date==='string'&&typeof g.venue==='string'&&Number.isFinite(Date.parse(g.start))),'schedule-cache')}
+ }else require(!own(b,'preferences'),'legacy-preferences');
+ return b;
+}
+// Pure local preparation: exact original bytes preserved. A future private-cloud
+// projection must separately approve data scope; device preferences never included here.
+function prepare(raw){
+ require(typeof raw==='string','backup-text');let b;try{b=JSON.parse(raw)}catch(_){throw Error('backup-json')}
+ validateBackup(b);const season=clone({roster:b.roster,game:b.game,history:b.history});
+ return {format:'tahoma-hoops-local-migration',version:1,sourceVersion:b.version,originalBackup:raw,season,devicePreferences:clone(b.preferences??{})};
+}
+function rollback(candidate){require(candidate?.format==='tahoma-hoops-local-migration'&&candidate.version===1,'migration-format');const original=prepare(candidate.originalBackup);require(same(original,candidate),'migration-integrity');return candidate.originalBackup}
+// This CAS is a test double ONLY, not a claim that browser localStorage has CAS.
+function stage(store,expectedRaw){const candidate=prepare(expectedRaw);return store.compareAndStage(expectedRaw,JSON.stringify(candidate))}
+function memory(raw){let source=raw,target=null;return {read:()=>({source,target}),changeSource:x=>{source=x},compareAndStage:(expected,next)=>{if(source!==expected||target!==null)return false;target=next;return true}}}
+const g=(id,extra={})=>({id,opp:'Fictional Opponent',date:'2027-01-01',q:'Q1',notes:'fictional note',mode:'team',focus:null,events:[],...extra});
+const made=(p,type='2M')=>({p,q:'Q1',type,points:points[type]});
+const backup={format:'tahoma-hoops-backup',version:2,roster:[[4,'Demo Alex'],[12,'Demo Jordan']],game:g(41,{active:true,events:[made(4),made(12,'3M'),{p:null,q:'Q1',type:'opp',points:2}]}),history:[g(38,{events:[made(4,'3M'),made(4,'REB')],finalUs:9,finalThem:7,scheduleUid:'fictional-game-a'}),g(39,{mode:'solo',focus:12,events:[{p:12,q:null,type:'1M',points:1}],scoreUnknown:true}),g(40,{resultOnly:true,events:[],finalUs:13,finalThem:11,scheduleUid:'fictional-game-b'})],preferences:{'th-last-mode':'team','th-last-player':'4','th-my-player':'12','th-theme':'dark','th-wake-pref':'on','th-backup-count':'3','th-schedule-cache':JSON.stringify({schema:1,games:[{uid:'fictional-game-a',opponent:'Fictional Opponent',date:'2027-01-01',start:'2027-01-01T19:00:00Z',venue:'Fictional Gym'}]})}};
+const raw=JSON.stringify(backup,null,2), result=document.getElementById('results');let passed=0,failed=0;
+function test(name,fn){let li=document.createElement('li');try{fn();li.className='pass';li.textContent='PASS · '+name;passed++}catch(_){li.className='fail';li.textContent='FAIL · '+name;failed++}result.append(li)}
+const eq=(a,b)=>require(same(a,b),'mismatch'), no=fn=>{let blocked=false;try{fn()}catch(_){blocked=true}require(blocked,'expected rejection')}, mutate=fn=>{let b=clone(backup);fn(b);return JSON.stringify(b)};
+const prepared=prepare(raw);
+test('Unchanged exact v1.1 backup bytes',()=>eq(rollback(prepared),raw));
+test('Roster, active game and all saved records preserved',()=>eq(prepared.season,{roster:backup.roster,game:backup.game,history:backup.history}));
+test('Live edited points and opponent scoring preserved',()=>eq(prepared.season.game.events.map(e=>e.points),[2,3,2]));
+test('Historical corrected play totals remain separate from recorded final score',()=>{let h=prepared.season.history[0];eq([h.events.reduce((s,e)=>s+e.points,0),h.finalUs,h.finalThem],[3,9,7])});
+test('Player-only null quarter and focus preserved',()=>eq(prepared.season.history[1],backup.history[1]));
+test('Result-only game and schedule links preserved',()=>eq(prepared.season.history[2],backup.history[2]));
+test('Device preferences preserved separately from season',()=>{eq(prepared.devicePreferences,backup.preferences);require(!own(prepared.season,'preferences'),'leak')});
+test('Legacy backup schema 1 preserved byte-for-byte',()=>{let b=clone(backup);b.version=1;delete b.preferences;const r=JSON.stringify(b);eq(rollback(prepare(r)),r)});
+test('Corrupt JSON refused',()=>no(()=>prepare('{')));
+test('Unknown game field refused rather than dropped',()=>no(()=>prepare(mutate(b=>b.history[0].unreviewed=true))));
+test('Duplicate roster number refused',()=>no(()=>prepare(mutate(b=>b.roster.push([4,'Demo Duplicate'])))));
+test('Unknown player reference refused',()=>no(()=>prepare(mutate(b=>b.game.events[0].p=99))));
+test('Invalid made-shot points refused',()=>no(()=>prepare(mutate(b=>b.game.events[0].points=9))));
+test('Opponent play in player-only game refused',()=>no(()=>prepare(mutate(b=>b.history[1].events.push({p:null,q:null,type:'opp',points:2})))));
+test('Second active game refused',()=>no(()=>prepare(mutate(b=>b.history[0].active=true))));
+test('Incomplete final score refused',()=>no(()=>prepare(mutate(b=>delete b.history[0].finalThem))));
+test('Duplicate game identity refused',()=>no(()=>prepare(mutate(b=>b.history[0].id=b.game.id))));
+test('Malformed schedule cache refused',()=>no(()=>prepare(mutate(b=>b.preferences['th-schedule-cache']='bad'))));
+test('Tampered candidate cannot be rolled back as verified',()=>{let c=clone(prepared);c.season.history=[];no(()=>rollback(c))});
+test('Staging preserves legacy source and creates exactly one copy',()=>{let m=memory(raw);require(stage(m,raw),'stage');eq(m.read().source,raw);eq(rollback(JSON.parse(m.read().target)),raw);require(!stage(m,raw),'duplicate-stage')});
+test('Newer source changes prevent stale staging',()=>{let m=memory(raw);m.changeSource(mutate(b=>b.game.events.push(made(4,'AST'))));require(!stage(m,raw),'stale');eq(m.read().target,null)});
+test('Storage failure leaves original unchanged',()=>{let m=memory(raw);no(()=>stage({compareAndStage(){throw Error('quota')}},raw));eq(m.read(),{source:raw,target:null})});
+document.getElementById('status').textContent=passed+' passed · '+failed+' failed';
+</script></html>
