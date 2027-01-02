@@ -1,0 +1,27 @@
+name: Tahoma Hoops - staged private pilot checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'prod-private-pilot.mjs'
+      - 'prod-private-pilot.sql'
+      - 'prod-private-pilot.test.mjs'
+      - '.github/workflows/prod-private-pilot-check.yml'
+permissions:
+  contents: read
+jobs:
+  sqlite-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check staged code syntax
+        run: node --check prod-private-pilot.mjs
+      - name: Run owner isolation and atomic revision tests (synthetic only)
+        run: node prod-private-pilot.test.mjs
